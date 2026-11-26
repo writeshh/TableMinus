@@ -11,6 +11,8 @@ body.overlay-title { --title-h: var(--bar-h); }
 body.overlay-title:not(.full-screen) { --room-top: var(--title-h); } /* full screen hides the traffic lights */
 body.overlay-title .drag-strip { display: block; position: fixed; top: 0; left: 0; right: 0; height: var(--title-h); z-index: 1; }
 body.overlay-title:has(> #db-tabs[hidden]) { padding-top: var(--title-h); box-sizing: border-box; }
+/* The launcher's panel runs up under the traffic lights, so the title bar above it has the panel's colour. */
+body.overlay-title:has(> #db-tabs[hidden]) .intro { margin-top: calc(-1 * var(--title-h)); padding-top: calc(32px + var(--title-h)); }
 body.overlay-title .db-tabs { position: relative; z-index: 2; min-height: var(--title-h); box-sizing: border-box; align-items: center; padding-left: 80px; }
 body.overlay-title.full-screen .db-tabs { padding-left: 8px; }
 .db-tab { --tag: var(--muted); display: flex; align-items: center; gap: 6px; min-width: 0; max-width: 260px; padding: 4px 6px 4px 10px; border: 1px solid transparent; border-radius: var(--radius-pill); background: none; color: var(--muted); white-space: nowrap; }
