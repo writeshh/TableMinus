@@ -10,6 +10,9 @@ export default defineConfig(() => ({
   //
   // 1. prevent Vite from obscuring rust errors
   clearScreen: false,
+  // Keep light-dark() native. For an older target, the CSS minifier rewrites it to follow the system's dark mode,
+  // so a theme's own colour scheme (themes.ts) has no effect in a release build.
+  build: { cssTarget: "safari17.5" },
   // 2. tauri expects a fixed port, fail if that port is not available
   server: {
     port: 1420,
