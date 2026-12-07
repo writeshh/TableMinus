@@ -12,6 +12,7 @@ const run = (call: Parameters<Engine["run"]>[0], script: string, maxDocs: number
 const mongo: Engine = {
   kind: "mongodb",
   css: "mongo",
+  exports: true,
   words: { collection: "collection", doc: "document" },
   filterHint: "Filter, e.g. { age: { $gt: 30 } }",
   sortHint: "Sort, e.g. { _id: -1 }",

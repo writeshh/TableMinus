@@ -18,6 +18,10 @@ version in `src-tauri/tauri.conf.json`.
 - New: back up and restore MongoDB databases with Tools › Backup… and Restore…, also from the Tools button. They use
   mongodump and mongorestore from the MongoDB Database Tools, which you install. A backup is one archive file,
   gzipped when asked, and a restore can go into another database.
+- New: File › Export… (⇧⌘E) and Import…, also in the Tools button. Export lists every table of the database to
+  tick, with All tables at the top. Import takes a CSV, JSON or SQL file.
+- New: export MongoDB collections to JSON (an array of Extended JSON documents, as mongoimport reads) or CSV (a
+  column for each top-level field), from File › Export…, the Tools button or a collection's right-click menu.
 
 ## 1.2.0
 

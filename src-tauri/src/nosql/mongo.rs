@@ -2,6 +2,7 @@
 //! lists collections, documents come back as relaxed Extended JSON for the grid, and scripts in mongosh syntax
 //! ([`shell`]) run as the operations they record, each through safe mode.
 
+pub mod export;
 pub mod shell;
 
 use crate::connect::store::{self, Saved};
@@ -235,6 +236,25 @@ pub async fn mongo_connect(
     let r = info(&s).await;
     sessions.insert_new(name, s).await;
     r
+}
+
+/// Starts exporting collections of the session's database to files; see [`export::Export`]. Progress and the
+/// outcome arrive as `job-progress` and `job-done` events, as for SQL exports, and `cancel_job` stops it.
+#[tauri::command]
+pub async fn start_mongo_export(
+    app: AppHandle,
+    open: State<'_, crate::Open>,
+    sessions: State<'_, Sessions>,
+    jobs: State<'_, crate::transfer::jobs::Jobs>,
+    name: String,
+    export: export::Export,
+) -> Result<u64> {
+    open.unlocked()?;
+    let db = {
+        let s = sessions.get(&name).await?;
+        s.client.database(&s.db)
+    };
+    Ok(crate::transfer::jobs::spawn(app, &jobs, move |job| async move { export::run(&db, &export, &job).await }))
 }
 
 #[tauri::command]

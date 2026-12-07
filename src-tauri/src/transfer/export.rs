@@ -243,7 +243,7 @@ async fn write_item(conn: &mut Conn, export: &Export, item: &Item, job: &Job, pr
 }
 
 /// Where a file is written before it is complete.
-fn temp_path(path: &Path) -> PathBuf {
+pub(crate) fn temp_path(path: &Path) -> PathBuf {
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(".tableminus-tmp");
     tmp.into()
@@ -301,7 +301,7 @@ async fn structure(conn: &mut Conn, table: &str) -> Result<String> {
 }
 
 /// The file being written: plain or gzip.
-enum Out {
+pub(crate) enum Out {
     Plain(BufWriter<File>),
     Gzip(flate2::write::GzEncoder<BufWriter<File>>),
 }
@@ -324,7 +324,7 @@ impl Write for Out {
 
 impl Out {
     /// Ends the gzip stream and gets everything onto the disk, so a rename afterwards publishes a whole file.
-    fn finish(self) -> std::io::Result<()> {
+    pub(crate) fn finish(self) -> std::io::Result<()> {
         let buf = match self {
             Out::Plain(w) => w,
             Out::Gzip(w) => w.finish()?,
@@ -415,12 +415,12 @@ impl Writer<'_> {
     }
 }
 
-fn eol(o: &Csv) -> &'static str {
+pub(crate) fn eol(o: &Csv) -> &'static str {
     if o.crlf { "\r\n" } else { "\n" }
 }
 
 /// One CSV field, quoted when it must be (or always, with `quote_all`), its decimal point swapped when asked.
-fn csv_field(o: &Csv, v: Option<&str>) -> String {
+pub(crate) fn csv_field(o: &Csv, v: Option<&str>) -> String {
     let Some(v) = v else { return if o.null_empty { String::new() } else { "NULL".into() } };
     let v = if o.decimal == '.' || !is_decimal(v) { v.to_string() } else { v.replacen('.', &o.decimal.to_string(), 1) };
     if o.quote_all || v.contains(o.delimiter) || v.contains([o.quote, '\n', '\r']) {

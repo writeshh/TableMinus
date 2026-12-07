@@ -28,7 +28,7 @@ import { initElastic } from "./nosql/elastic";
 import { initCassandra } from "./nosql/cassandra";
 import { checkForUpdates, showReleaseNotes } from "./shell/updates";
 import { docEntry, flushDocs, setDocEntry } from "./shell/locations"; // also adds Settings › Locations
-import { exportDialog, importFile, type Ctx as TransferCtx, type ExportSource } from "./database/importexport";
+import { exportDialog, importAny, importFile, type Ctx as TransferCtx, type ExportSource } from "./database/importexport";
 import { addCommands, commands, isMac, onBindingsChanged, runCommand } from "./shell/commands";
 import { openAnything, type Item as AnythingItem } from "./shell/openanything";
 import { initMenu, refreshMenu } from "./shell/menu";
@@ -51,7 +51,7 @@ import { flushPrefs } from "./shell/prefs";
 import { copy } from "./shell/toast";
 // Last, so the modules above (the Settings tabs among them) load in the order they always have.
 import {
-  allTabs, call, connectCommand, current, dbLabel, isRedis, keyLabel, loadColumns, note, okToDiscard, ownView, S, sessionKey, status,
+  allTabs, call, connectCommand, current, dbLabel, isMongo, isRedis, keyLabel, loadColumns, note, okToDiscard, ownView, S, sessionKey, status,
   type Info, type Tab, type TableTab, type Workspace,
 } from "./workspace/state";
 import { clamp, initSettings, openSettings, setSetting, settings, showTab } from "./shell/settings";
@@ -483,6 +483,8 @@ $("tools-button").onclick = () => {
   if (!S.active) return;
   const items: MenuItem[] = toolsMenu(S.active, S.info?.database);
   if (managesUsers(S.active)) items.push(["Users…", showUsers]); // needs the workspace's connection, so not on launcher rows
+  if (canExport()) items.push(...(items.length ? ["-" as const] : []), ["Export…", () => exportTables()]);
+  if (!ownView()) items.push(["Import…", () => importAny(transferCtx())]);
   if (!ownView()) items.push("-", ["Metrics Board", () => openBoard(boardCtx())], ["Run Custom Script…", showScript]); // they run SQL
   contextMenu(new MouseEvent("click", { clientX: r.left, clientY: r.bottom + 4 }), items);
 };
@@ -638,6 +640,7 @@ initDiagram({ call, conn: hostConn, openTable: (t) => openTable(t), menu: contex
 initRedis({ conn: hostConn, call, confirm: confirmDialog, menu: contextMenu });
 const docHost = {
   conn: hostConn, call, confirm: confirmDialog, menu: contextMenu,
+  exportCollections: (collections: string[]) => exportTables(collections),
   collections: () => S.tables,
   reload: reloadItems,
   limit: () => settings.sqlLimit || 50_000,
@@ -729,6 +732,7 @@ function transferCtx(): TransferCtx {
     columns: async (table) => (await loadColumns(table)).map((c) => c.name),
     confirm: confirmDialog,
     revealExports: () => settings.revealExport,
+    documents: isMongo(),
     imported: async (table) => {
       // A new table appears in the sidebar; an open tab of the table shows the new rows.
       try {
@@ -750,6 +754,16 @@ function transferMenu(table: string): MenuItem[] {
     ["Import from JSON…", () => importFile(transferCtx(), "json", table)],
     ["Import from SQL…", () => importFile(transferCtx(), "sql", table)],
   ];
+}
+
+/** SQL connections, and MongoDB's collections (nosql/mongo/export.rs); the other document engines can't export yet. */
+const canExport = () => !!S.active && (!ownView() || isMongo());
+
+/** File › Export…: the export window with every table of the database to tick, the open table ticked. */
+function exportTables(tables?: string[]) {
+  const tab = current();
+  const open = isMongo() ? [] : tab?.kind === "table" ? [tab.table] : [];
+  exportDialog(transferCtx(), { kind: "tables", tables: tables ?? open });
 }
 
 $("export-table").onclick = () => {
@@ -817,6 +831,8 @@ addCommands([
   { id: "close-other-tabs", label: "Close Other Tabs", menu: "File", when: () => inWorkspace() && S.tabs.length > 1,
     run: () => closeOtherTabs(S.currentId) },
   { id: "rename-tab", label: "Rename Tab…", menu: "File", when: inWorkspace, run: () => renameTab(S.currentId) },
+  { id: "export", label: "Export…", menu: "File", keys: ["Mod+Shift+KeyE"], sep: true, when: () => inWorkspace() && canExport(), run: () => exportTables() },
+  { id: "import", label: "Import…", menu: "File", when: () => inWorkspace() && !!S.active && !ownView(), run: () => importAny(transferCtx()) },
   { id: "sql-viewer", label: "New SQL Viewer", menu: "File", sep: true, run: () => openViewer(confirmDialog) },
   { id: "find-local", label: "Find Local Databases…", menu: "File", run: () => (newWorkspace(), findLocal()) },
   { id: "import-url", label: "Import Connection from URL…", menu: "File", run: () => (newWorkspace(), importFromUrl()) },

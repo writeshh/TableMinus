@@ -30,6 +30,8 @@ export type Ctx = {
   imported: (table: string) => void;
   /** Whether a finished export shows its files in Finder (Settings › Data). */
   revealExports?: () => boolean;
+  /** MongoDB: `tables` are collections, exported as documents to JSON or CSV (nosql/mongo/export.rs). */
+  documents?: boolean;
 };
 
 type Progress = { item: number; items: number; done: number; total: number | null; rows: number };
@@ -172,6 +174,7 @@ export function exportDialog(ctx: Ctx, source: ExportSource) {
     : source.kind === "rows" ? source.request.table
     : source.tables.length === 1 ? source.tables[0] : `${source.tables.length} tables`;
   const d = modal(`Export ${what}`);
+  const docs = !!ctx.documents;
 
   // Which tables, or which rows.
   const picks = new Map<string, HTMLInputElement>();
@@ -182,12 +185,17 @@ export function exportDialog(ctx: Ctx, source: ExportSource) {
       picks.set(t, c.input);
       list.append(c.label);
     }
-    d.append(list);
+    const all = check(`All ${docs ? "collections" : "tables"} (${fmt(ctx.tables.length)})`, ctx.tables.length > 0 && ctx.tables.every((t) => source.tables.includes(t)));
+    all.input.onchange = () => picks.forEach((c) => (c.checked = all.input.checked));
+    list.onchange = (e) => e.target !== all.input && (all.input.checked = [...picks.values()].every((c) => c.checked));
+    d.append(all.label, list);
   }
   const rows = el("select", {}, option("all", "Every row that matches the filters"), option("page", `Only the current page${source.kind === "rows" ? ` (${fmt(source.pageRows)} rows)` : ""}`));
   if (source.kind === "rows") d.append(labelled("Rows", rows));
 
-  const format = el("select", {}, option("csv", "CSV", p.format === "csv"), option("json", "JSON", p.format === "json"), option("sql", "SQL", p.format === "sql"));
+  const format = el("select", {}, option("csv", "CSV", p.format === "csv"), option("json", "JSON", p.format === "json"),
+    ...(docs ? [] : [option("sql", "SQL", p.format === "sql")]));
+  if (!format.value) format.value = "csv"; // SQL was last used, and documents have none
   const delimiter = delimiterPick(p.delimiter);
   const lineBreak = lineBreakPick(p.crlf);
   const header = check("Field names in the first row", p.header);
@@ -207,7 +215,8 @@ export function exportDialog(ctx: Ctx, source: ExportSource) {
   const gzip = check("Compress with gzip (.gz)", p.gzip);
   const pattern = el("input", { value: p.pattern, spellcheck: false });
   const status = el("p", { className: "status" });
-  const showOpts = () => ((csvBox.hidden = format.value !== "csv"), (sqlBox.hidden = format.value !== "sql"));
+  const jsonHint = el("p", { className: "hint", textContent: "An array of the documents as Extended JSON, which mongoimport --jsonArray reads." });
+  const showOpts = () => ((csvBox.hidden = format.value !== "csv"), (sqlBox.hidden = format.value !== "sql"), (jsonHint.hidden = !docs || format.value !== "json"));
   format.onchange = showOpts;
   showOpts();
 
@@ -215,7 +224,7 @@ export function exportDialog(ctx: Ctx, source: ExportSource) {
   const go = el("button", { type: "button", className: "primary", textContent: "Export…" });
   cancel.onclick = () => d.close();
   d.append(
-    labelled("Format", format), csvBox, sqlBox, gzip.label,
+    labelled("Format", format), csvBox, sqlBox, jsonHint, gzip.label,
     labelled("File name", pattern),
     el("p", { className: "hint", textContent: "{connection} {database} {table} {date} {time} are filled in; the extension is added." }),
     status,
@@ -224,7 +233,7 @@ export function exportDialog(ctx: Ctx, source: ExportSource) {
 
   go.onclick = async () => {
     const tables = source.kind === "tables" ? [...picks].filter(([, c]) => c.checked).map(([t]) => t) : [];
-    if (source.kind === "tables" && !tables.length) return void ((status.className = "status error"), (status.textContent = "Choose at least one table."));
+    if (source.kind === "tables" && !tables.length) return void ((status.className = "status error"), (status.textContent = `Choose at least one ${docs ? "collection" : "table"}.`));
     const prefs: ExportPrefs = {
       format: format.value as ExportPrefs["format"], delimiter: delimiter.value, crlf: lineBreak.value === "crlf",
       header: header.input.checked, quoteAll: quoteAll.input.checked, nullEmpty: nullEmpty.input.checked, quote: quote.value, decimal: decimal.value,
@@ -252,6 +261,10 @@ export function exportDialog(ctx: Ctx, source: ExportSource) {
       // Best effort: the export is done whether or not Finder comes up.
       if (!d.error && ctx.revealExports?.()) revealItemInDir(paths).catch(() => {});
     };
+    if (docs) {
+      const files = tables.map((t) => ({ path: path(t), collection: t }));
+      return void startJob(ctx, `Export ${label}`, "start_mongo_export", { export: { items: files, format: fmtOpts, gzip: prefs.gzip } }, reveal, paths);
+    }
     startJob(ctx, `Export ${label}`, "start_export", { export: { items, format: fmtOpts, gzip: prefs.gzip } }, reveal, paths);
   };
   d.showModal();
@@ -260,6 +273,16 @@ export function exportDialog(ctx: Ctx, source: ExportSource) {
 // ---------- Import ----------
 
 const EXTENSIONS = { csv: ["csv", "tsv", "txt"], json: ["json"], sql: ["sql"] };
+
+/** Asks for a CSV, JSON or SQL file, then shows its import wizard (File › Import…). */
+export async function importAny(ctx: Ctx) {
+  const all = [...EXTENSIONS.csv, ...EXTENSIONS.json, ...EXTENSIONS.sql];
+  const path = await openDialog({ title: "Import", filters: [{ name: "CSV, JSON or SQL", extensions: all }] });
+  if (typeof path !== "string") return;
+  const ext = path.split(".").pop()?.toLowerCase() ?? "";
+  if (EXTENSIONS.sql.includes(ext)) return sqlWizard(ctx, path);
+  importWizard(ctx, EXTENSIONS.json.includes(ext) ? "json" : "csv", path, null);
+}
 
 /** Asks for a file, then shows the import wizard for it. `table` preselects the target. */
 export async function importFile(ctx: Ctx, kind: "csv" | "json" | "sql", table: string | null) {

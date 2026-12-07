@@ -39,6 +39,8 @@ export type Host = {
   menu: (e: MouseEvent, items: MenuItem[]) => void;
   /** Documents a console result shows at most (Settings › Editor's row limit). */
   limit: () => number;
+  /** Opens the export window with these collections ticked, for engines that can export. */
+  exportCollections?: (collections: string[]) => void;
 };
 
 /** What makes one engine's view. `call` sends a command with the session's name added. */
@@ -46,6 +48,8 @@ export type Engine = {
   kind: string;
   /** The class on #workspace while it shows (mongo, dynamo). */
   css: string;
+  /** Its collections export to JSON and CSV files (MongoDB). */
+  exports?: boolean;
   words: { collection: string; doc: string };
   filterHint: string;
   /** Null when the engine has no sort. */
@@ -189,6 +193,7 @@ export function docView(engine: Engine, host: Host) {
       li.oncontextmenu = (e) => host.menu(e, [
         ["Open", () => void openCollection(c)],
         ["Copy name", () => void copy(c, c)],
+        ...(engine.exports && host.exportCollections ? ["-" as const, ["Export…", () => host.exportCollections!([c])] as MenuItem] : []),
         ...(engine.collectionMenu?.(c, script, ask) ?? []),
       ]);
       return li;

@@ -1011,6 +1011,7 @@ pub fn run() -> tauri::Result<()> {
             mongo::mongo_connect,
             mongo::mongo_databases,
             mongo::mongo_run,
+            mongo::start_mongo_export,
             mongo::mongo_edit,
             mongo::mongo_connection_info,
             dynamo::dynamo_connect,

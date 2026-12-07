@@ -123,7 +123,7 @@ impl Target {
 
 /// Runs `work` on a thread of its own and returns the job's id. The thread drives the job's database calls itself,
 /// so file I/O and SQLite's blocking steps never hold up the async runtime.
-fn spawn<W, F>(app: AppHandle, jobs: &Jobs, work: W) -> u64
+pub(crate) fn spawn<W, F>(app: AppHandle, jobs: &Jobs, work: W) -> u64
 where
     W: FnOnce(Job) -> F + Send + 'static,
     F: Future<Output = Result<u64>>,
