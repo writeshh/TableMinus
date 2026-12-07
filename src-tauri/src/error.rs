@@ -151,6 +151,12 @@ pub enum Error {
          remove that line; otherwise someone may be intercepting the connection"
     )]
     SshHostKeyChanged { host: String, line: usize },
+    /// The SSH server isn't in `known_hosts` yet. The UI shows the fingerprint, and on the user's yes calls
+    /// `ssh_trust_host` and connects again.
+    #[error(
+        "{host}:{port} is an SSH server this computer hasn't connected to before; its key fingerprint is {fingerprint}"
+    )]
+    SshNewHostKey { host: String, port: u16, fingerprint: String },
     #[error("startup script {0}")]
     StartupScript(String),
     #[error("startup SQL: {0}")]
@@ -193,6 +199,7 @@ impl Error {
             Error::ConfirmRequired => "confirm",
             Error::PasswordRequired => "password",
             Error::EveryRow { .. } => "every_row",
+            Error::SshNewHostKey { .. } => "ssh_new_host",
             Error::WrongPassword => "wrong_password",
             Error::AskPassword => "ask_password",
             Error::FilePasswordRequired => "file_password",
@@ -209,9 +216,16 @@ impl Error {
 impl serde::Serialize for Error {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeStruct;
-        let mut out = s.serialize_struct("Error", 2)?;
+        let mut out = s.serialize_struct("Error", 3)?;
         out.serialize_field("code", &self.code())?;
         out.serialize_field("message", &self.to_string())?;
+        // What the UI needs to act on it, beyond the code.
+        if let Error::SshNewHostKey { host, port, fingerprint } = self {
+            out.serialize_field(
+                "data",
+                &serde_json::json!({ "host": host, "port": port, "fingerprint": fingerprint }),
+            )?;
+        }
         out.end()
     }
 }

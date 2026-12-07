@@ -4,7 +4,7 @@ Everything outside the app that TableMinus talks to. This page covers how each c
 
 ## Database engines
 
-All connections can go through an SSH tunnel (`connect/ssh.rs`, russh; known_hosts accept-new), and TLS follows the libpq modes everywhere: Prefer and Require encrypt without checking the certificate, Verify CA checks the chain, Verify full the chain and the host name. A connect gives up after `CONNECT_TIMEOUT` (20 s).
+All connections can go through an SSH tunnel (`connect/ssh.rs`, russh). The host key is checked against `known_hosts`: a changed key is refused, and a new one is refused with its fingerprint (`ssh_new_host`) until the user trusts it; `invoke` in `src/ipc.ts` then asks, records it with `ssh_trust_host` and sends the command again, and TLS follows the libpq modes everywhere: Prefer and Require encrypt without checking the certificate, Verify CA checks the chain, Verify full the chain and the host name. A connect gives up after `CONNECT_TIMEOUT` (20 s).
 
 | Engine | Client | Protocol and auth | Read-only enforced by the server? | Local test server |
 | --- | --- | --- | --- | --- |

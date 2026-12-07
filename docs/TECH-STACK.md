@@ -30,7 +30,7 @@ Versions are what `Cargo.lock` and `package-lock.json` held on 2026-10-18. The m
 | Redis | none: a RESP2 client in `nosql/redis.rs` | |
 | SQL parsing | sqlparser 0.63 (`visitor`) | Safe mode's read-only check, SQLite table rebuilds |
 | TLS | rustls 0.23.46 (ring), native-tls, rustls-native-certs | Both rustls providers end up compiled in; `install_tls_provider()` picks ring |
-| SSH | russh 0.64, russh-config | Tunnels; known_hosts accept-new |
+| SSH | russh 0.64, russh-config | Tunnels; known_hosts, asking before a new host's key goes in |
 | Secrets | keyring 3 (macOS Keychain, Secret Service), secrecy, argon2, aes-gcm, sha2, subtle | `SecretString` everywhere a password travels |
 | MCP | rmcp 3.5.1 (server, streamable HTTP) | |
 | Sandboxed JS | rquickjs 0.14 | Plugins and the mongosh shell |

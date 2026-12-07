@@ -1,4 +1,4 @@
-import { invoke } from "./ipc";
+import { invoke, onNewSshHost } from "./ipc";
 import { getVersion } from "@tauri-apps/api/app";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { listen } from "@tauri-apps/api/event";
@@ -638,6 +638,12 @@ function showDiagram(table?: string) {
 }
 initDiagram({ call, conn: hostConn, openTable: (t) => openTable(t), menu: contextMenu });
 initRedis({ conn: hostConn, call, confirm: confirmDialog, menu: contextMenu });
+// A connect that meets an SSH server for the first time asks before its key goes in ~/.ssh/known_hosts (ssh.rs).
+onNewSshHost((h) => confirmDialog(
+  `“${h.host}:${h.port}” is an SSH server this computer hasn't connected to before. Its key fingerprint is ${h.fingerprint}. ` +
+    "Trust it only if that matches the fingerprint the server's administrator gives you.",
+  "Trust and connect", "primary"));
+
 const docHost = {
   conn: hostConn, call, confirm: confirmDialog, menu: contextMenu,
   exportCollections: (collections: string[]) => exportTables(collections),

@@ -43,6 +43,9 @@ version in `src-tauri/tauri.conf.json`.
 - Security: a raw SQL filter on a table now goes through safe mode, as a query in the editor does, because it can call
   a function that writes. On SQL Server, a raw filter must be one condition: before, it could add statements of its
   own, such as a DELETE.
+- Security: the first connect to an SSH server now shows its key fingerprint and asks whether to trust it, as `ssh`
+  does. Before, the key was trusted without a word, so a machine in the middle on that first connect got the SSH
+  password and stayed trusted in ~/.ssh/known_hosts.
 
 ## 1.2.0
 

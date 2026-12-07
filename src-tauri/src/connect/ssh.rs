@@ -2,11 +2,12 @@
 
 use crate::error::{Error, Result};
 use crate::sql::db::{CONNECT_TIMEOUT, Engine};
-use russh::keys::{PrivateKeyWithHashAlg, PublicKey, PublicKeyOrCertificate, known_hosts};
+use russh::keys::{HashAlg, PrivateKeyWithHashAlg, PublicKey, PublicKeyOrCertificate, known_hosts};
 use secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 /// SSH settings saved with a connection. Blank fields fall back to `~/.ssh/config`, then OpenSSH's defaults.
@@ -36,8 +37,19 @@ impl Drop for Tunnel {
     }
 }
 
+/// Keys of SSH servers seen for the first time, waiting for the user to trust them: by host and port, the key and the
+/// `known_hosts` file it goes in.
+type Pending = BTreeMap<(String, u16), (PublicKey, PathBuf)>;
+static PENDING: Mutex<Pending> = Mutex::new(BTreeMap::new());
+
+fn pending() -> std::sync::MutexGuard<'static, Pending> {
+    PENDING.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// Checks the server's host key against `known_hosts`: a match passes, a changed key is refused, and an unknown
-/// host is recorded on first use (OpenSSH's `StrictHostKeyChecking accept-new`).
+/// host is refused with its fingerprint ([`Error::SshNewHostKey`]) until the user trusts it ([`trust_host`]), as
+/// OpenSSH asks on a first connect. Trusting it on first use without a word would hand the SSH password to whoever
+/// answers that first time.
 struct HostKeyCheck {
     host: String,
     port: u16,
@@ -48,7 +60,11 @@ impl HostKeyCheck {
     fn verify(&self, key: &PublicKey) -> Result<()> {
         match known_hosts::check_known_hosts_path(&self.host, self.port, key, &self.known_hosts) {
             Ok(true) => Ok(()),
-            Ok(false) => Ok(known_hosts::learn_known_hosts_path(&self.host, self.port, key, &self.known_hosts)?),
+            Ok(false) => {
+                let fingerprint = key.fingerprint(HashAlg::Sha256).to_string();
+                pending().insert((self.host.clone(), self.port), (key.clone(), self.known_hosts.clone()));
+                Err(Error::SshNewHostKey { host: self.host.clone(), port: self.port, fingerprint })
+            }
             Err(russh::keys::Error::KeyChanged { line }) => {
                 Err(Error::SshHostKeyChanged { host: self.host.clone(), line })
             }
@@ -68,6 +84,24 @@ impl russh::client::Handler for HostKeyCheck {
         };
         std::future::ready(verdict)
     }
+}
+
+/// Records the key [`Error::SshNewHostKey`] showed in `known_hosts`, once the user trusts it; the connect then goes
+/// through. `fingerprint` must be the one shown, so a key that changed in between isn't trusted unseen.
+pub fn trust_host(host: &str, port: u16, fingerprint: &str) -> Result<()> {
+    let Some((key, path)) = pending().remove(&(host.to_string(), port)) else {
+        return Ok(()); // another connect to the same server asked too, and was answered first
+    };
+    if key.fingerprint(HashAlg::Sha256).to_string() != fingerprint {
+        return Err(Error::Invalid("the SSH server's key isn't the one shown; connect again to see its key"));
+    }
+    Ok(known_hosts::learn_known_hosts_path(host, port, &key, &path)?)
+}
+
+#[tauri::command]
+#[expect(clippy::needless_pass_by_value, reason = "Tauri hands command arguments over by value")]
+pub fn ssh_trust_host(host: String, port: u16, fingerprint: String) -> Result<()> {
+    trust_host(&host, port, &fingerprint)
 }
 
 fn home() -> Result<PathBuf> {
@@ -245,7 +279,7 @@ async fn try_agent(session: &mut russh::client::Handle<HostKeyCheck>, user: &str
 
 #[cfg(test)]
 mod tests {
-    use super::{HostKeyCheck, Ssh, open_for};
+    use super::{HostKeyCheck, Ssh, open_for, trust_host};
     use crate::connect::tls::Tls;
     use crate::error::Error;
     use crate::sql::db::{Conn, Engine};
@@ -254,17 +288,32 @@ mod tests {
     const KEY_A: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJTCjG4ZXZcrALy2p8gWVxHE4NCwRhwQFp3FrlWcU5jH";
     const KEY_B: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFCZxOLLXSW1+tNRkqLg+JLnjZAkM3bOKuyxf8PMWTd2";
 
-    fn check(test: &str) -> HostKeyCheck {
+    /// A check of its own: tests run in parallel, and keys waiting for trust are kept by host and port.
+    fn check(test: &str, port: u16) -> HostKeyCheck {
         let dir = std::env::temp_dir().join(format!("tableminus-{}-{test}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        HostKeyCheck { host: "db.example.com".into(), port: 2222, known_hosts: dir.join("known_hosts") }
+        HostKeyCheck { host: "db.example.com".into(), port, known_hosts: dir.join("known_hosts") }
+    }
+
+    /// Trusts `check`'s server once its key is shown, as the user does.
+    fn trust(check: &HostKeyCheck, key: &PublicKey) {
+        let err = check.verify(key).unwrap_err();
+        let Error::SshNewHostKey { fingerprint, .. } = err else { panic!("{err}") };
+        trust_host(&check.host, check.port, &fingerprint).unwrap();
     }
 
     #[test]
-    fn verify_should_record_an_unknown_host_and_accept_it_again() {
-        let check = check("learn");
+    fn verify_should_ask_about_an_unknown_host_and_accept_it_once_trusted() {
+        let check = check("learn", 2222);
         let key = PublicKey::from_openssh(KEY_A).unwrap();
-        check.verify(&key).unwrap();
+        let err = check.verify(&key).unwrap_err();
+        assert!(
+            matches!(&err, Error::SshNewHostKey { host, port: 2222, fingerprint }
+                if host == "db.example.com" && fingerprint.starts_with("SHA256:")),
+            "{err}"
+        );
+        assert!(!check.known_hosts.exists(), "nothing is recorded before the user says so");
+        trust(&check, &key);
         check.verify(&key).unwrap();
         let file = std::fs::read_to_string(&check.known_hosts).unwrap();
         let recorded: Vec<_> = file.lines().filter(|l| !l.is_empty()).collect();
@@ -272,9 +321,18 @@ mod tests {
     }
 
     #[test]
+    fn trust_host_should_refuse_a_fingerprint_other_than_the_one_shown() {
+        let check = check("other", 2224);
+        check.verify(&PublicKey::from_openssh(KEY_A).unwrap()).unwrap_err();
+        let shown_for_b = PublicKey::from_openssh(KEY_B).unwrap().fingerprint(super::HashAlg::Sha256).to_string();
+        assert!(trust_host(&check.host, check.port, &shown_for_b).is_err());
+        assert!(!check.known_hosts.exists());
+    }
+
+    #[test]
     fn verify_should_refuse_a_changed_host_key() {
-        let check = check("changed");
-        check.verify(&PublicKey::from_openssh(KEY_A).unwrap()).unwrap();
+        let check = check("changed", 2223);
+        trust(&check, &PublicKey::from_openssh(KEY_A).unwrap());
         let err = check.verify(&PublicKey::from_openssh(KEY_B).unwrap()).unwrap_err();
         let Error::SshHostKeyChanged { line, .. } = err else { panic!("{err}") };
         let file = std::fs::read_to_string(&check.known_hosts).unwrap();
@@ -289,9 +347,15 @@ mod tests {
         tauri::async_runtime::block_on(async {
             let home = std::env::home_dir().unwrap();
             let mut ssh = Ssh { host: "127.0.0.1".into(), port: Some(2222), user: String::new(), key: String::new() };
-            // No key given: falls back to the default key file.
+            // No key given: falls back to the default key file. The first connect asks to trust the server's key.
             let url_local = "mysql://root@127.0.0.1:3306";
-            let tunnel = open_for(Engine::Mysql, url_local, &ssh, None).await.unwrap();
+            let tunnel = match open_for(Engine::Mysql, url_local, &ssh, None).await {
+                Err(Error::SshNewHostKey { host, port, fingerprint }) => {
+                    trust_host(&host, port, &fingerprint).unwrap();
+                    open_for(Engine::Mysql, url_local, &ssh, None).await.unwrap()
+                }
+                tunnel => tunnel.unwrap(),
+            };
             let mut conn = Conn::open(
                 Engine::Mysql,
                 url_local,
