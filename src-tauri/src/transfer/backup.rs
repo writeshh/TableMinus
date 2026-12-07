@@ -497,6 +497,138 @@ fn dump_command(
     Ok(cmd)
 }
 
+/// psql meta-commands that `pg_dump` and `pg_dumpall` write: switching database, and the key of `\restrict`.
+const PSQL_ALLOWED: &[&[u8]] = &[b"connect", b"c", b"restrict", b"unrestrict"];
+
+/// The `$tag$` that opens a dollar-quoted string at the start of `s`, if one does (`$1`, a parameter, doesn't).
+fn dollar_tag(s: &[u8]) -> Option<&[u8]> {
+    let name = s.get(1..)?.iter().take_while(|b| b.is_ascii_alphanumeric() || **b == b'_').count();
+    let starts_well = name == 0 || !s[1].is_ascii_digit();
+    (starts_well && s.get(1 + name) == Some(&b'$')).then(|| &s[..name + 2])
+}
+
+/// The first psql meta-command in a SQL script that a dump wouldn't hold, with its line number. psql runs one
+/// wherever it stands outside quotes and comments, and some reach the shell or other files (`\!`, `\o |cmd`,
+/// `\copy … program`, `\i`), so a restore refuses a file that has one. COPY data, up to its `\.` line, is skipped.
+// ponytail: a lexer of its own, not psql's; a script it misreads is refused, never run.
+fn psql_meta_command(reader: impl BufRead) -> std::io::Result<Option<(usize, String)>> {
+    enum State {
+        Normal,
+        /// `escapes` for E'…' strings, where a backslash escapes the next character.
+        Single {
+            escapes: bool,
+        },
+        Double,
+        Dollar(Vec<u8>),
+        Block(u32),
+    }
+    let mut state = State::Normal;
+    let mut copy = false;
+    // The statement's first and last bytes, to tell a COPY … FROM stdin from the rest.
+    let (mut head, mut tail) = (Vec::<u8>::new(), VecDeque::<u8>::new());
+    for (n, line) in reader.split(b'\n').enumerate() {
+        let line = line?;
+        let line = line.strip_suffix(b"\r").unwrap_or(&line);
+        if copy {
+            copy = line != b"\\.";
+            continue;
+        }
+        let mut i = 0;
+        while i < line.len() {
+            let c = line[i];
+            let comment = matches!((c, line.get(i + 1)), (b'-', Some(b'-')) | (b'/', Some(b'*')));
+            if matches!(state, State::Normal) && !comment {
+                if !(head.is_empty() && c.is_ascii_whitespace()) && head.len() < 8 {
+                    head.push(c.to_ascii_lowercase());
+                }
+                tail.push_back(c.to_ascii_lowercase());
+                if tail.len() > 16 {
+                    tail.pop_front();
+                }
+            }
+            match &mut state {
+                State::Normal => match c {
+                    b'\'' => state = State::Single { escapes: i > 0 && matches!(line[i - 1], b'e' | b'E') },
+                    b'"' => state = State::Double,
+                    b'-' if line.get(i + 1) == Some(&b'-') => break, // the rest of the line is a comment
+                    b'/' if line.get(i + 1) == Some(&b'*') => (state, i) = (State::Block(1), i + 1),
+                    b'$' => {
+                        if let Some(tag) = dollar_tag(&line[i..]) {
+                            i += tag.len() - 1;
+                            state = State::Dollar(tag.to_vec());
+                        }
+                    }
+                    b'\\' => {
+                        let word =
+                            line[i + 1..].iter().take_while(|b| b.is_ascii_alphanumeric() || **b == b'_').count();
+                        if word == 0 || !PSQL_ALLOWED.contains(&&line[i + 1..i + 1 + word]) {
+                            let text: String = String::from_utf8_lossy(line).chars().take(200).collect();
+                            return Ok(Some((n + 1, text)));
+                        }
+                        break; // its arguments run to the end of the line
+                    }
+                    b';' => {
+                        let tail: Vec<u8> = tail.iter().copied().collect();
+                        let before = tail.strip_suffix(b";").unwrap_or(&tail).trim_ascii_end();
+                        copy = head.starts_with(b"copy ") && before.ends_with(b"from stdin");
+                        head.clear();
+                        if copy {
+                            break;
+                        }
+                    }
+                    _ => {}
+                },
+                State::Single { escapes } => match c {
+                    b'\\' if *escapes => i += 1,
+                    b'\'' if line.get(i + 1) == Some(&b'\'') => i += 1,
+                    b'\'' => state = State::Normal,
+                    _ => {}
+                },
+                State::Double => {
+                    if c == b'"' {
+                        state = State::Normal;
+                    }
+                }
+                State::Dollar(tag) => {
+                    if line[i..].starts_with(tag) {
+                        i += tag.len() - 1;
+                        state = State::Normal;
+                    }
+                }
+                State::Block(depth) => match c {
+                    b'/' if line.get(i + 1) == Some(&b'*') => (*depth, i) = (*depth + 1, i + 1),
+                    b'*' if line.get(i + 1) == Some(&b'/') => {
+                        i += 1;
+                        *depth -= 1;
+                        if *depth == 0 {
+                            state = State::Normal;
+                        }
+                    }
+                    _ => {}
+                },
+            }
+            i += 1;
+        }
+        tail.push_back(b' ');
+    }
+    Ok(None)
+}
+
+/// Refuses a plain Postgres script that holds a psql meta-command a dump wouldn't (see [`psql_meta_command`]), before
+/// anything of it runs.
+// ponytail: reads the file twice (this check, then the restore); fine next to the restore itself.
+fn check_psql_script(path: &Path) -> Result<()> {
+    let failed = |source| Error::File { path: path.display().to_string(), source };
+    let dump = open_dump(path)?;
+    if let Some((line, text)) = psql_meta_command(BufReader::new(dump.reader)).map_err(failed)? {
+        return Err(Error::Tool(format!(
+            "line {line} of the file is a psql command a dump doesn't hold, which psql would run: {text}\n\
+             TableMinus restores SQL and the commands pg_dump writes. If you trust the file, run it with psql yourself."
+        )));
+    }
+    Ok(())
+}
+
 /// The command that reads a dump on its stdin into `database`: `pg_restore` for an archive, else psql or mysql.
 fn restore_command(
     saved: &Saved,
@@ -522,7 +654,10 @@ fn restore_command(
         }
         Engine::Mysql | Engine::Mariadb => {
             cmd = Command::new(tools.exe(saved.kind, Role::Script)?);
-            cmd.args(my_args(saved, tunnel_port, tools.mariadb)?).args(flags).arg(format!("--database={database}"));
+            cmd.args(my_args(saved, tunnel_port, tools.mariadb)?);
+            // Binary mode turns off the client's own commands but DELIMITER (system, \!, pager, tee, source), which a
+            // file could otherwise use to run a shell command here.
+            cmd.arg("--binary-mode").args(flags).arg(format!("--database={database}"));
         }
         Engine::Sqlite => return Err(Error::Invalid("SQLite is restored without client tools")),
         Engine::Duckdb | Engine::Mssql | Engine::Clickhouse | Engine::Libsql | Engine::D1 => {
@@ -1058,6 +1193,9 @@ pub async fn start_restore(
         return Err(Error::Invalid("choose the database to restore into"));
     }
     let dump = open_dump(&request.path)?;
+    if live.saved.kind == Engine::Postgres && !dump.archive {
+        check_psql_script(&request.path)?;
+    }
     let tools = tools_for(&mut live, request.tools.as_deref()).await?;
     let port = live.tunnel.as_ref().map(|t| t.port);
     // Built before the database is created, so bad flags don't leave an empty database behind.
@@ -1320,6 +1458,32 @@ mod tests {
         let err = restore_sqlite(&bogus, None, &mut live, &Stop::default(), &quiet).unwrap_err();
         assert_eq!(err.to_string(), "the file isn't a SQLite database, or has a different passphrase");
         live.execute("insert into t values (1)", []).unwrap();
+    }
+
+    fn meta(sql: &str) -> Option<usize> {
+        psql_meta_command(sql.as_bytes()).unwrap().map(|(line, _)| line)
+    }
+
+    #[test]
+    fn psql_meta_command_should_pass_what_pg_dump_writes() {
+        let dump = "\\restrict k3y\n--\n-- Name: f; Type: FUNCTION\nSET standard_conforming_strings = on;\n\
+            \\connect app\nCREATE FUNCTION f() RETURNS text AS $body$ select '\\!' $body$ LANGUAGE sql;\n\
+            CREATE FUNCTION g() RETURNS int AS $$ select $1 $$ LANGUAGE sql;\n\
+            INSERT INTO t VALUES (E'a\\'\\\\!', 'it''s \\! fine', \"col\\\\\");\n/* \\! in /* a nested */ comment */\n\
+            COPY public.t (id, note) FROM stdin;\n1\t\\N\n2\t\\\\! not a command\n\\.\n\
+            SELECT 1; -- \\! commented out\n\\unrestrict k3y\n";
+        assert_eq!(meta(dump), None);
+    }
+
+    #[test]
+    fn psql_meta_command_should_find_commands_that_reach_the_shell_or_files() {
+        assert_eq!(meta("select 1;\n\\! rm -rf ~\n"), Some(2));
+        assert_eq!(meta("select 1; \\! id\n"), Some(1), "mid-line runs too");
+        assert_eq!(meta("\\o |sh\n"), Some(1));
+        assert_eq!(meta("\\copy t from program 'curl x'\n"), Some(1));
+        assert_eq!(meta("\\i /etc/passwd\n"), Some(1));
+        assert_eq!(meta("COPY t FROM stdin;\n1\n\\.\n\\! id\n"), Some(4), "after the COPY data ends");
+        assert_eq!(meta("select 'unclosed\n\\! still in the string';\n\\! id\n"), Some(3));
     }
 
     #[test]

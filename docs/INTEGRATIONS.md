@@ -40,8 +40,8 @@ Notable failure modes:
 
 | Tool | Used for | How |
 | --- | --- | --- |
-| `pg_dump`, `pg_restore`, `psql` | Postgres backup and restore | Found on `PATH`, Homebrew, Postgres.app, DBngin; the oldest version not older than the server wins. The password goes in `PGPASSWORD`, never in arguments |
-| `mysqldump`, `mysql` | MySQL/MariaDB backup and restore | Same search; `MYSQL_PWD`; TLS and tunnels mirrored as flags. mysqldump has no connect-timeout flag (Cancel covers it) |
+| `pg_dump`, `pg_restore`, `psql` | Postgres backup and restore | Found on `PATH`, Homebrew, Postgres.app, DBngin; the oldest version not older than the server wins. The password goes in `PGPASSWORD`, never in arguments. Before psql restores a plain script, the app scans it and refuses any psql meta-command but `\connect`, `\restrict` and `\unrestrict` (outside quotes, comments and COPY data), because some reach the shell (`\!`, `\o |cmd`) |
+| `mysqldump`, `mysql` | MySQL/MariaDB backup and restore | Same search; `MYSQL_PWD`; TLS and tunnels mirrored as flags. mysqldump has no connect-timeout flag (Cancel covers it). The mysql client restores with `--binary-mode`, which turns off its own commands (`system`, `\!`, `source`) but DELIMITER |
 | `mongodump`, `mongorestore` | MongoDB backup and restore (one `--archive`) | Same search; the newest version wins, since the database tools (100.x) work with every supported server. The password goes in a `--config` file (mode 0600, removed after the job), never in arguments; TLS and tunnels go in the `--uri` |
 | `git` | Themes and plugins from a Git repository | Shallow clone, HTTPS only, no prompts, no LFS, two-minute limit |
 | `docker ps`, `lsof` | Find Local Databases | Published ports and listening database processes |

@@ -35,6 +35,8 @@ version in `src-tauri/tauri.conf.json`.
   by you, from their next save. Query history saves password literals masked, as the console log shows them.
 - Security: a local AI agent (Claude Code, Codex, Gemini CLI) now starts in the app's cache folder. Before, it
   started next to the file that holds the MCP bridge's read-write token.
+- Security: restoring a SQL file can no longer run shell commands. psql restores refuse a file with a psql command
+  that pg_dump doesn't write, such as `\!`, and MySQL and MariaDB restores turn off the client's own commands.
 
 ## 1.2.0
 
