@@ -4,6 +4,11 @@ What changed in each version of TableMinus. The app shows a version's section wh
 `scripts/latest-json.mjs` copies it into the release's `latest.json`: before a release, rename Unreleased to the
 version in `src-tauri/tauri.conf.json`.
 
+## Unreleased
+
+- Security: ClickHouse connections on an HTTPS port (8443 or 443) with the default TLS setting now check the
+  server's certificate and host name. Before, a machine between you and the server could read the password.
+
 ## 1.2.0
 
 - Security: updated the bundled SQLite (SQLCipher 4.20, SQLite 3.54.1), the MCP server library and the SSH library

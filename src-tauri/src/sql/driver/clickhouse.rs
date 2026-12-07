@@ -190,13 +190,14 @@ impl ClickHouse {
         let u = url::Url::parse(url)?;
         let host = u.host_str().unwrap_or("localhost").trim_matches(['[', ']']).to_string();
         let port = u.port().unwrap_or(8123);
-        // Plain HTTP unless TLS is asked for; Prefer means TLS on the HTTPS ports.
+        // Plain HTTP unless TLS is asked for; Prefer means TLS on the HTTPS ports, with the certificate checked,
+        // because every request carries the password.
         let secure = match tls.mode {
             TlsMode::Disable => false,
             TlsMode::Prefer => matches!(port, 8443 | 443),
             TlsMode::Require | TlsMode::VerifyCa | TlsMode::VerifyFull => true,
         };
-        let connector = secure.then(|| tls.connector()).transpose()?.map(tokio_native_tls::TlsConnector::from);
+        let connector = if secure { super::http::https_connector(tls)? } else { None };
         let user = decode(u.username());
         let user = if user.is_empty() { "default".to_string() } else { user };
         let credentials = format!("{user}:{}", password.map_or_default(ExposeSecret::expose_secret));
