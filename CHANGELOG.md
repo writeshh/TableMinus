@@ -13,6 +13,8 @@ version in `src-tauri/tauri.conf.json`.
   write to the database, or on DuckDB to a file on your Mac.
 - Security: an AI agent's query through the MCP server that looks like a read but calls a function that writes
   (`SELECT purge_audit()`) now waits for your Allow, as a write does. Before, a read-write token ran it unasked.
+- Fixed: on Redis, MongoDB, DynamoDB, Elasticsearch and Cassandra, Tools › Show Diagram, Metrics Board and Run Custom
+  Script were on but could not work, because they run SQL. They now show only for SQL connections.
 
 ## 1.2.0
 

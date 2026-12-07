@@ -483,7 +483,7 @@ $("tools-button").onclick = () => {
   if (!S.active) return;
   const items: MenuItem[] = toolsMenu(S.active, S.info?.database);
   if (managesUsers(S.active)) items.push(["Users…", showUsers]); // needs the workspace's connection, so not on launcher rows
-  items.push("-", ["Metrics Board", () => openBoard(boardCtx())], ["Run Custom Script…", showScript]);
+  if (!ownView()) items.push("-", ["Metrics Board", () => openBoard(boardCtx())], ["Run Custom Script…", showScript]); // they run SQL
   contextMenu(new MouseEvent("click", { clientX: r.left, clientY: r.bottom + 4 }), items);
 };
 
@@ -909,15 +909,17 @@ function anythingItems(): AnythingItem[] {
 }
 
 const hasTools = () => inWorkspace() && !!S.active;
+/** The tools that run SQL: not for Redis and the document engines. */
+const sqlTools = () => hasTools() && !ownView();
 addCommands([
   { id: "backup", label: "Backup…", menu: "Tools", when: () => hasTools() && dumps(S.active!), run: () => openBackup(S.active!, S.info?.database) },
   { id: "restore", label: "Restore…", menu: "Tools", when: () => hasTools() && dumps(S.active!), run: () => openRestore(S.active!, S.info?.database, confirmDialog) },
-  { id: "diagram", label: "Show Diagram", menu: "Tools", when: hasTools, run: () => showDiagram() },
+  { id: "diagram", label: "Show Diagram", menu: "Tools", when: sqlTools, run: () => showDiagram() },
   { id: "processes", label: "Process List", menu: "Tools", keys: ["Mod+Period"], when: () => hasTools() && hasProcesses(S.active!),
     sep: true, run: () => openProcesses(S.active!, confirmDialog) },
   { id: "users", label: "Users…", menu: "Tools", when: () => hasTools() && managesUsers(S.active!), run: () => showUsers() },
-  { id: "metrics-board", label: "Metrics Board", menu: "Tools", sep: true, when: hasTools, run: () => openBoard(boardCtx()) },
-  { id: "custom-script", label: "Run Custom Script…", menu: "Tools", when: hasTools, run: showScript },
+  { id: "metrics-board", label: "Metrics Board", menu: "Tools", sep: true, when: sqlTools, run: () => openBoard(boardCtx()) },
+  { id: "custom-script", label: "Run Custom Script…", menu: "Tools", when: sqlTools, run: showScript },
   { id: "shortcuts", label: "Keyboard Shortcuts", menu: "Help", overDialogs: true, run: () => (openSettings(), showTab("shortcuts")) },
   { id: "check-updates", label: "Check for Updates…", menu: "Help", run: () => checkForUpdates({ beta: settings.betaUpdates, quiet: false }) },
   { id: "release-notes", label: "Release Notes", menu: "Help", run: showReleaseNotes },
