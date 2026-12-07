@@ -4,7 +4,7 @@ What changed in each version of TableMinus. The app shows a version's section wh
 `scripts/latest-json.mjs` copies it into the release's `latest.json`: before a release, rename Unreleased to the
 version in `src-tauri/tauri.conf.json`.
 
-## Unreleased
+## 2.0.0
 
 - Security: DuckDB connections no longer let SQL read or write files and URLs other than the database. Before, a
   query that only reads, from an AI agent or a plugin too, could read any file on your Mac, such as your SSH keys.

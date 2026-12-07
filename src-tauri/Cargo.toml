@@ -1,6 +1,6 @@
 [package]
 name = "table-minus"
-version = "1.2.0"
+version = "2.0.0"
 description = "Personal database client: Postgres, MySQL/MariaDB and SQLite"
 authors = ["Ritesh Shrestha"]
 edition = "2024"
