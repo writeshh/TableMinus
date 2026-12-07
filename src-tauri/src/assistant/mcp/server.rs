@@ -314,7 +314,8 @@ impl Tools {
 
     /// Read-only tokens may only run read-only SQL. A query waits for the user's Allow when approval is on and it
     /// may write, or when the connection's safe mode level asks for it (Alert 1 and Safe 1 ask even for reads; Safe
-    /// levels want the password with the Allow).
+    /// levels want the password with the Allow). An UPDATE or DELETE without a WHERE always waits for the Allow, unless
+    /// Settings › Security turns that off.
     /// SQL that the parse calls read-only runs where the database refuses writes, which catches a function that
     /// writes: always for a read-only token, which is then refused; for another token whenever a write would have
     /// been asked about, which is then asked about like any write (as in the editor).
@@ -328,7 +329,9 @@ impl Tools {
         }
         let approval = super::lock(&self.0.config).approval;
         let denied = || Refusal("the user denied the query in TableMinus (or didn't answer in time)".into());
-        let asked = (approval && !read_only) || level.asks(read_only);
+        let every_row = self.0.prefs.warn_every_row.load(Ordering::Relaxed)
+            && crate::safety::readonly::every_row(engine, &sql).is_some();
+        let asked = (approval && !read_only) || level.asks(read_only) || every_row;
         if asked {
             let safe = (level.asks(read_only) && level.wants_password()).then(|| super::SafeCheck(password.clone()));
             // The lock on open connections isn't held while waiting, so the app stays usable.

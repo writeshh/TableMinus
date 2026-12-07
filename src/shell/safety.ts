@@ -3,6 +3,7 @@
 
 import { codeOf, invoke } from "../ipc";
 import { $, connName, el } from "../dom";
+import { confirmDialog } from "./dialogs";
 import { readPref, writePref } from "./prefs";
 
 export type Safety = "silent" | "alert1" | "alert2" | "safe1" | "safe2";
@@ -45,12 +46,17 @@ export type Approval = { confirmed: boolean; unlock: Unlock | null };
 export const NOT_APPROVED: Approval = { confirmed: false, unlock: null };
 /** What `guarded` throws when the user says no. */
 export const CANCELLED = "Cancelled";
-export const isSafetyStop = (e: unknown) => ["confirm", "password", "wrong_password"].includes(codeOf(e) ?? "");
+export const isSafetyStop = (e: unknown) => ["confirm", "password", "wrong_password", "every_row"].includes(codeOf(e) ?? "");
 
 /** After safe mode stopped a request with `e`: `confirm` for the Alert levels, the password (or Touch ID) for the
- * Safe ones. Resolves to what to resend with, or null when the user cancels; any other error is rethrown. */
+ * Safe ones, and its own question for an UPDATE or DELETE without WHERE (whatever `confirm` asks would hide why).
+ * Resolves to what to resend with, or null when the user cancels; any other error is rethrown. */
 export async function approval(e: unknown, conn: string, confirm: () => Promise<boolean>): Promise<Approval | null> {
   const code = codeOf(e);
+  if (code === "every_row") {
+    const yes = await confirmDialog(`${e} on “${connName(conn)}”. Run it anyway?`, "Run anyway", "danger");
+    return yes ? { confirmed: true, unlock: null } : null;
+  }
   if (code === "confirm") return (await confirm()) ? { confirmed: true, unlock: null } : null;
   if (code === "password" || code === "wrong_password") {
     const unlock = await askPassword(conn, code === "wrong_password");

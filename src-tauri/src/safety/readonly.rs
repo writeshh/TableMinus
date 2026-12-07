@@ -1,7 +1,9 @@
 //! Safe mode's read-only check.
 
 use crate::sql::db::Engine;
-use sqlparser::ast::{Expr, ObjectName, ObjectNamePart, Select, Statement, TableFactor, Visit, Visitor};
+use sqlparser::ast::{
+    Delete, Expr, FromTable, ObjectName, ObjectNamePart, Select, Statement, TableFactor, TableWithJoins, Visit, Visitor,
+};
 use sqlparser::dialect::{
     BigQueryDialect, ClickHouseDialect, Dialect, DuckDbDialect, MsSqlDialect, MySqlDialect, OracleDialect,
     PostgreSqlDialect, SQLiteDialect,
@@ -73,6 +75,13 @@ const SIDE_EFFECTS: &[&str] = &[
 /// gets the safe-mode prompt.
 // ponytail: a user-defined function can write too, and only a read-only transaction would catch that.
 pub fn is_read_only(engine: Engine, sql: &str) -> bool {
+    let Some(stmts) = parse(engine, sql) else { return false };
+    !stmts.is_empty() && stmts.visit(&mut Writes).is_continue()
+}
+
+/// The statements in `sql`, parsed in the engine's dialect; None when it doesn't parse or isn't SQL (Redis and the
+/// document engines have their own command lists).
+fn parse(engine: Engine, sql: &str) -> Option<Vec<Statement>> {
     let dialect: &dyn Dialect = match engine {
         Engine::Postgres => &PostgreSqlDialect {},
         Engine::Mysql | Engine::Mariadb => &MySqlDialect {},
@@ -82,11 +91,48 @@ pub fn is_read_only(engine: Engine, sql: &str) -> bool {
         Engine::Clickhouse => &ClickHouseDialect {},
         Engine::Oracle => &OracleDialect {},
         Engine::Bigquery => &BigQueryDialect {},
-        // Redis commands aren't SQL; redis.rs has its own list.
-        Engine::Redis | Engine::Mongodb | Engine::Dynamodb | Engine::Elasticsearch | Engine::Cassandra => return false,
+        Engine::Redis | Engine::Mongodb | Engine::Dynamodb | Engine::Elasticsearch | Engine::Cassandra => return None,
     };
-    let Ok(stmts) = Parser::parse_sql(dialect, sql) else { return false };
-    !stmts.is_empty() && stmts.visit(&mut Writes).is_continue()
+    Parser::parse_sql(dialect, sql).ok()
+}
+
+/// An UPDATE or DELETE without a WHERE: it changes every row of `table`.
+#[derive(Debug, PartialEq, Eq)]
+pub struct EveryRow {
+    pub verb: &'static str,
+    pub table: String,
+}
+
+/// The first UPDATE or DELETE in `sql` without a WHERE, nested ones included (`WITH d AS (DELETE …)`). None when there
+/// is none, or when `sql` doesn't parse: the database then says what is wrong.
+pub fn every_row(engine: Engine, sql: &str) -> Option<EveryRow> {
+    parse(engine, sql)?.visit(&mut EveryRowFinder).break_value()
+}
+
+struct EveryRowFinder;
+
+fn first_table(t: &[TableWithJoins]) -> String {
+    t.first().map_or_default(|t| t.relation.to_string())
+}
+
+impl Visitor for EveryRowFinder {
+    type Break = EveryRow;
+
+    fn pre_visit_statement(&mut self, s: &Statement) -> ControlFlow<EveryRow> {
+        match s {
+            Statement::Update(u) if u.selection.is_none() => {
+                ControlFlow::Break(EveryRow { verb: "UPDATE", table: u.table.relation.to_string() })
+            }
+            Statement::Delete(Delete { selection: None, tables, from, .. }) => {
+                let table = match (tables.first(), from) {
+                    (Some(t), _) => t.to_string(), // MySQL's DELETE t FROM …
+                    (None, FromTable::WithFromKeyword(t) | FromTable::WithoutKeyword(t)) => first_table(t),
+                };
+                ControlFlow::Break(EveryRow { verb: "DELETE", table })
+            }
+            _ => ControlFlow::Continue(()),
+        }
+    }
 }
 
 /// Stops at the first sign of a write.
@@ -131,8 +177,39 @@ impl Visitor for Writes {
 
 #[cfg(test)]
 mod tests {
-    use super::is_read_only;
-    use crate::sql::db::Engine::{Mysql, Postgres, Sqlite};
+    use super::{EveryRow, every_row, is_read_only};
+    use crate::sql::db::Engine::{Mssql, Mysql, Postgres, Redis, Sqlite};
+
+    #[test]
+    fn every_row_should_find_updates_and_deletes_without_where() {
+        let all = |verb, table: &str| Some(EveryRow { verb, table: table.into() });
+        assert_eq!(every_row(Postgres, "update users set admin = true"), all("UPDATE", "users"));
+        assert_eq!(every_row(Mysql, "select 1; delete from app.users"), all("DELETE", "app.users"));
+        assert_eq!(every_row(Sqlite, "DELETE FROM \"my t\""), all("DELETE", "\"my t\""));
+        assert_eq!(every_row(Mssql, "delete from dbo.t"), all("DELETE", "dbo.t"));
+        assert_eq!(
+            every_row(Postgres, "with d as (delete from t returning *) select * from d"),
+            all("DELETE", "t"),
+            "a write inside a query counts"
+        );
+        assert_eq!(every_row(Mysql, "update t set a = 1 limit 5"), all("UPDATE", "t"), "a LIMIT picks any rows");
+    }
+
+    #[test]
+    fn every_row_should_pass_writes_with_where_and_anything_else() {
+        for sql in [
+            "update users set admin = true where id = 1",
+            "delete from t where false",
+            "delete from t using u where t.id = u.id",
+            "insert into t values (1)",
+            "truncate t",
+            "select * from t",
+            "not sql at all",
+        ] {
+            assert_eq!(every_row(Postgres, sql), None, "{sql}");
+        }
+        assert_eq!(every_row(Redis, "DEL k"), None);
+    }
 
     #[test]
     fn plain_queries_are_read_only() {

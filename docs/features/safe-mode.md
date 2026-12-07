@@ -16,6 +16,15 @@
 
 A default for new connections is in Settings › Security. Leaving a Safe level, from the toolbar lock or the connection form, wants the password too (`may_change_safety`).
 
+## UPDATE or DELETE without WHERE
+
+An UPDATE or DELETE without a WHERE changes every row of its table, so it asks at every level, Silent included
+(Settings › Security can turn this off). `readonly::every_row` finds one in the statements, nested ones included;
+SQL that doesn't parse gets no question. The editor's `run_query` then fails with `Error::EveryRow` (code `every_row`)
+before the level's own check, and `approval` in `src/shell/safety.ts` asks with the verb and the table. The yes resends
+with `confirmed: true`, which also covers the Alert levels' click; the Safe levels still want the password. The MCP
+server waits for the Allow on such a query even with approval off.
+
 ## How a request is checked
 
 1. **Is it read-only?** `readonly::is_read_only(engine, sql)` parses with sqlparser in the engine's dialect. Anything it can't prove read-only counts as a write. SELECTs calling a side-effect built-in (`nextval`, `pg_terminate_backend`, `lo_unlink`, `dblink`, advisory locks, MySQL `GET_LOCK`, `load_extension`…; the `SIDE_EFFECTS` list) and `SELECT … INTO` count as writes. Non-SQL engines classify their own commands: Redis by command name, MongoDB by the operations a shell script recorded (`$out`/`$merge` are writes), DynamoDB, Elasticsearch and Cassandra by statement or request type.

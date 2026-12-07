@@ -13,6 +13,9 @@ version in `src-tauri/tauri.conf.json`.
   write to the database, or on DuckDB to a file on your Mac.
 - Security: an AI agent's query through the MCP server that looks like a read but calls a function that writes
   (`SELECT purge_audit()`) now waits for your Allow, as a write does. Before, a read-write token ran it unasked.
+- New: an UPDATE or DELETE without a WHERE asks first, at every safe mode level, Silent included. The question names
+  the table whose rows would all change. AI agents' queries through the MCP server wait for your Allow too. Settings
+  › Security turns it off.
 - Security: DuckDB connections no longer let SQL read or write files and URLs other than the database. Before, a
   query that only reads, from an AI agent or a plugin too, could read any file on your Mac, such as your SSH keys.
 - Changed: to use `read_csv`, `read_parquet`, `COPY`, `ATTACH` or extensions on a DuckDB connection, turn on "Let SQL

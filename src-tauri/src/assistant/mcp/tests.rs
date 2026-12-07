@@ -282,12 +282,27 @@ fn a_function_that_writes_waits_for_the_users_allow() {
 }
 
 #[test]
+fn a_delete_without_where_waits_for_the_allow_even_with_approval_off() {
+    tauri::async_runtime::block_on(async {
+        let s = server("every-row").await;
+        s.shared.update(|c| c.approval = false).unwrap();
+        let port = s.port;
+        let delete = json!({ "connection": "lite", "sql": "delete from t" });
+        let pending = tauri::async_runtime::spawn(async move { call(port, READ_WRITE, "run_query", delete).await });
+        assert_eq!(answer_next(&s, false), "delete from t");
+        let (error, text) = pending.await.unwrap();
+        assert!(error && text.contains("denied"), "{text}");
+    });
+}
+
+#[test]
 fn writes_skip_approval_when_it_is_off_and_safe_mode_is_too() {
     tauri::async_runtime::block_on(async {
         let s = server("no-approval").await;
         s.shared.update(|c| c.approval = false).unwrap();
         let (error, text) =
-            call(s.port, READ_WRITE, "run_query", json!({ "connection": "lite", "sql": "delete from t" })).await;
+            call(s.port, READ_WRITE, "run_query", json!({ "connection": "lite", "sql": "delete from t where id = 1" }))
+                .await;
         assert!(!error, "{text}");
         assert!(text.contains(r#""affected":1"#), "{text}");
     });

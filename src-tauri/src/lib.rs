@@ -46,6 +46,8 @@ struct Prefs {
     query_timeout_secs: Arc<AtomicU64>,
     /// The editor's row limit, which MCP queries follow too; 0 means no limit.
     max_rows: Arc<AtomicU64>,
+    /// Ask before an UPDATE or DELETE without a WHERE, at every safe mode level (Settings › Security).
+    warn_every_row: Arc<AtomicBool>,
 }
 
 impl Default for Prefs {
@@ -54,17 +56,27 @@ impl Default for Prefs {
             keep_alive: Arc::new(AtomicBool::new(true)),
             query_timeout_secs: Arc::new(AtomicU64::new(300)),
             max_rows: Arc::new(AtomicU64::new(1000)),
+            warn_every_row: Arc::new(AtomicBool::new(true)),
         }
     }
 }
 
 #[tauri::command]
 #[expect(clippy::needless_pass_by_value, reason = "Tauri hands command arguments over by value")]
-fn set_preferences(prefs: State<'_, Prefs>, keep_alive: bool, query_timeout_secs: u64, max_rows: Option<u64>) {
+fn set_preferences(
+    prefs: State<'_, Prefs>,
+    keep_alive: bool,
+    query_timeout_secs: u64,
+    max_rows: Option<u64>,
+    warn_every_row: Option<bool>,
+) {
     prefs.keep_alive.store(keep_alive, Ordering::Relaxed);
     prefs.query_timeout_secs.store(query_timeout_secs, Ordering::Relaxed);
     if let Some(n) = max_rows {
         prefs.max_rows.store(n, Ordering::Relaxed);
+    }
+    if let Some(warn) = warn_every_row {
+        prefs.warn_every_row.store(warn, Ordering::Relaxed);
     }
 }
 
@@ -589,7 +601,8 @@ struct Ran {
     read_only: bool,
 }
 
-/// Runs editor SQL. Safe mode applies; see [`guard`].
+/// Runs editor SQL. Safe mode applies; see [`guard`]. Before that, an UPDATE or DELETE without a WHERE asks at every
+/// level, Silent included, unless Settings › Security turns it off; the one yes covers the Alert levels' click too.
 #[tauri::command]
 async fn run_query(
     open: State<'_, Open>,
@@ -600,6 +613,12 @@ async fn run_query(
     unlock: Option<safety::Unlock>,
     max_rows: Option<u32>,
 ) -> Result<Ran> {
+    if !confirmed && unlock.is_none() && prefs.warn_every_row.load(Ordering::Relaxed) {
+        let kind = open.get(&name).await?.saved.kind;
+        if let Some(w) = readonly::every_row(kind, &sql) {
+            return Err(Error::EveryRow { verb: w.verb, table: w.table });
+        }
+    }
     let mut read_only = false;
     let reads = |kind| {
         read_only = readonly::is_read_only(kind, &sql);

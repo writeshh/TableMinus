@@ -6,6 +6,9 @@ pub enum Error {
     /// Safe mode stopped a write. The UI asks, then resends with `confirmed: true`.
     #[error("safe mode wants a confirmation before running this")]
     ConfirmRequired,
+    /// An UPDATE or DELETE without a WHERE (Settings › Security). The UI asks, then resends with `confirmed: true`.
+    #[error("{verb} without WHERE changes every row of {table}")]
+    EveryRow { verb: &'static str, table: String },
     /// Safe 1 and 2 want the database password (or Touch ID). The UI asks, then resends with `unlock`.
     #[error("safe mode wants the database password before running this")]
     PasswordRequired,
@@ -189,6 +192,7 @@ impl Error {
         Some(match self {
             Error::ConfirmRequired => "confirm",
             Error::PasswordRequired => "password",
+            Error::EveryRow { .. } => "every_row",
             Error::WrongPassword => "wrong_password",
             Error::AskPassword => "ask_password",
             Error::FilePasswordRequired => "file_password",

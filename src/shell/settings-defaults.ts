@@ -10,6 +10,8 @@ export type Settings = {
   theme: "auto" | "light" | "dark"; zebra: boolean; fontSize: number; lineHeight: number; indent: "tab" | "2" | "4";
   /** Safe mode level for new connections. */
   safeLevel: Safety; queryTimeout: number; keepAlive: boolean;
+  /** Ask before an UPDATE or DELETE without a WHERE, Silent level included. */
+  warnEveryRow: boolean;
   /** Most rows an editor query shows; 0 = no limit. */
   sqlLimit: number;
   formatStyle: FormatStyle;
@@ -64,7 +66,7 @@ export const DEFAULT_SETTINGS: Settings = {
   shortcuts: {}, launcherSort: "name", reopenWorkspaces: false, newTabKind: "sql", autoUpdate: true, betaUpdates: false,
   resultsMode: "tabs", stopOnError: true, historyYears: 0,
   pageSize: 300, estimateOver: 1_000_000, defaultSort: "none", geometryWkt: true, logOriginals: false,
-  revealExport: false, closeBrackets: true, recentItems: true, recentConnections: true,
+  revealExport: false, closeBrackets: true, recentItems: true, recentConnections: true, warnEveryRow: true,
 };
 
 /** Stored settings over the defaults. */

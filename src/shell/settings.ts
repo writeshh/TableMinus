@@ -60,6 +60,7 @@ function applySettings() {
   $<HTMLSelectElement>("safe-default").value = settings.safeLevel;
   $<HTMLInputElement>("query-timeout").value = String(settings.queryTimeout);
   $<HTMLInputElement>("keep-alive").checked = settings.keepAlive;
+  $<HTMLInputElement>("warn-every-row").checked = settings.warnEveryRow;
   $<HTMLSelectElement>("row-limit").value = String(settings.sqlLimit);
   $<HTMLSelectElement>("format-style").value = settings.formatStyle;
   $<HTMLSelectElement>("param-format").value = settings.paramFormat;
@@ -98,7 +99,9 @@ function applySettings() {
   setFilterDefaults({ column: settings.filterColumn, op: settings.filterOp });
   setOverrides(settings.shortcuts);
   // The backend enforces these; outside the app (a plain browser preview) there's no backend to tell.
-  invoke("set_preferences", { keepAlive: settings.keepAlive, queryTimeoutSecs: settings.queryTimeout, maxRows: settings.sqlLimit }).catch(() => {});
+  invoke("set_preferences", {
+    keepAlive: settings.keepAlive, queryTimeoutSecs: settings.queryTimeout, maxRows: settings.sqlLimit, warnEveryRow: settings.warnEveryRow,
+  }).catch(() => {});
 }
 
 let activeTab = "general";
@@ -171,6 +174,7 @@ export function initSettings(h: Host) {
   $<HTMLSelectElement>("indent").onchange = (e) => setSetting("indent", (e.target as HTMLSelectElement).value as Settings["indent"]);
   $<HTMLInputElement>("query-timeout").onchange = (e) => setSetting("queryTimeout", clamp(Math.round(Number((e.target as HTMLInputElement).value) || 0), 0, 86400));
   $<HTMLInputElement>("keep-alive").onchange = (e) => setSetting("keepAlive", (e.target as HTMLInputElement).checked);
+  $<HTMLInputElement>("warn-every-row").onchange = (e) => setSetting("warnEveryRow", (e.target as HTMLInputElement).checked);
   fillLevels($("safe-default"));
   $<HTMLSelectElement>("safe-default").onchange = (e) => setSetting("safeLevel", (e.target as HTMLSelectElement).value as Safety);
   $<HTMLSelectElement>("key-binding").onchange = (e) => setSetting("keyBinding", (e.target as HTMLSelectElement).value as Settings["keyBinding"]);
