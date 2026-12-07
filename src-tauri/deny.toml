@@ -10,6 +10,9 @@ ignore = [
     # Marvin attack on RSA decryption timing. russh only signs with the user's own key during SSH sign-in, once per
     # connection, which gives no attacker the many timed operations the attack needs. No fixed rsa release exists.
     { id = "RUSTSEC-2023-0071", reason = "russh signs once per SSH sign-in; no fix released" },
+    # Unmaintained, with no known flaw. tiberius (SQL Server types), arrow (DuckDB) and scylla need it; replace it
+    # when they move to another date crate.
+    { id = "RUSTSEC-2026-0543", reason = "unmaintained only; tiberius, arrow and scylla depend on it" },
 ]
 
 [licenses]
