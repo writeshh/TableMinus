@@ -37,6 +37,9 @@ version in `src-tauri/tauri.conf.json`.
   started next to the file that holds the MCP bridge's read-write token.
 - Security: restoring a SQL file can no longer run shell commands. psql restores refuse a file with a psql command
   that pg_dump doesn't write, such as `\!`, and MySQL and MariaDB restores turn off the client's own commands.
+- Security: the MCP bridge's token file is removed when the MCP server stops or TableMinus quits, and each start
+  makes a new token. Before, the bridge could send the token to another program that took the port while the app
+  was closed.
 
 ## 1.2.0
 

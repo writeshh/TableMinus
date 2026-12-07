@@ -1115,6 +1115,7 @@ pub fn run() -> tauri::Result<()> {
         .run(|app, event| {
             if let tauri::RunEvent::Exit = event {
                 acp::stop_all(&app.state::<acp::Agents>());
+                app.state::<mcp::Mcp>().0.remove_bridge_file();
             }
             launcher::on_event(app, event);
         });

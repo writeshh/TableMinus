@@ -328,7 +328,10 @@ fn the_bridge_file_is_private_and_holds_a_working_token() {
         assert_eq!(call(s.port, &file.token, "list_tables", json!({ "connection": "lite" })).await.1, r#"["t"]"#);
         s.shared.write_bridge_file(s.port).unwrap();
         let again: super::BridgeFile = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        assert_eq!(again.token, file.token, "a restart keeps the bridge's token");
+        assert_eq!(again.token, file.token, "writing it again keeps the bridge's token");
+        s.shared.update(|c| c.enabled = false).unwrap();
+        s.shared.apply().await.unwrap();
+        assert!(!path.exists(), "no server, no bridge file for another program on the port to collect");
     });
 }
 

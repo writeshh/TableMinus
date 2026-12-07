@@ -382,6 +382,13 @@ impl Shared {
         write_private(&path, &serde_json::to_vec_pretty(&BridgeFile { port, token })?)
     }
 
+    /// Removes the bridge file once no server answers on its port: the bridge would otherwise send its token to
+    /// whatever program takes the port next, another user's too. The next start writes a new token.
+    pub(crate) fn remove_bridge_file(&self) {
+        // Gone already is fine.
+        let _ = std::fs::remove_file(bridge_file(&self.dir));
+    }
+
     /// Starts or stops the server to match the settings.
     async fn apply(self: &Arc<Self>) -> Result<()> {
         let config = lock(&self.config).clone();
@@ -394,7 +401,10 @@ impl Shared {
                 self.write_bridge_file(r.port)?;
                 Some(r)
             }
-            None => None,
+            None => {
+                self.remove_bridge_file();
+                None
+            }
         };
         *lock(&self.server) = running;
         Ok(())
