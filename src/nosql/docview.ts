@@ -463,7 +463,8 @@ sheet.replaceSync(`
 body.doc-ws-body #dbpicker :is(#db-new, #db-rename, #db-drop) { display: none; }
 #workspace.doc-ws :is(#side-items, .side-tabs, #side-search, #side-history) { display: none !important; }
 #workspace.doc-ws :is(#panes, #filters, #table-foot) { display: none !important; }
-body:has(#workspace.doc-ws) :is(#new-sql, #tools-button, #assistant-button, .tool-icons) { display: none !important; }
+body:has(#workspace.doc-ws) :is(#new-sql, #assistant-button, .tool-icons) { display: none !important; }
+body:has(#workspace.doc-ws:not(.mongo)) #tools-button { display: none !important; } /* MongoDB has Backup and Restore */
 .doc-side { display: flex; flex-direction: column; gap: 6px; min-height: 0; flex: 1; }
 .doc-find { display: flex; gap: 4px; margin: 0 8px; } /* the sidebar's 16px gutter, as its fields have in a SQL workspace */
 .doc-find input { flex: 1; min-width: 0; }

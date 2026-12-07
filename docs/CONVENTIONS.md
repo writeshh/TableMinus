@@ -51,7 +51,7 @@ Sources: [Apollo Rust best practices](https://github.com/apollographql/rust-best
 **Async**
 - Every network call has a timeout (`CONNECT_TIMEOUT` for connects).
 - Never hold a `std::sync::Mutex` guard across `.await`. Blocking work (SQLite, file I/O on large files, external tools) belongs in `spawn_blocking`.
-- External tools (`pg_dump` etc.): `Command::arg` per argument, never `sh -c`; passwords via environment variables, never arguments.
+- External tools (`pg_dump` etc.): `Command::arg` per argument, never `sh -c`; passwords via environment variables (or a 0600 config file for tools that read no variable, such as `mongodump`), never arguments.
 
 **Layout**
 - A module with children is `name.rs` beside a `name/` folder, never `name/mod.rs`, so an editor's tabs show names, not a row of `mod.rs`. Group modules by domain in folders (`sql/`, `nosql/`, `connect/`…, see [ARCHITECTURE.md](ARCHITECTURE.md#the-rust-layout)); `lib.rs` keeps the commands and `error.rs` stays at the top.

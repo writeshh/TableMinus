@@ -9,7 +9,7 @@ Every command here is from `package.json`, `scripts/` or the CI workflow. `npm r
 - **macOS:** Xcode command line tools. **Linux:** `libwebkit2gtk-4.1-dev`, `build-essential`, `libssl-dev`, `librsvg2-dev`, and `libdbus-1-dev` for the keychain.
 - **Optional, at run time only:**
   - Oracle Instant Client (Basic or Basic Light, 19 or later) for Oracle connections. It's found through `ORACLE_CLIENT_LIB_DIR`, then an `instantclient_*` folder in Downloads, the home folder, `/opt/oracle` or `/usr/local/lib`, then the system library path.
-  - `pg_dump`/`pg_restore`/`psql` and `mysqldump`/`mysql` for backup and restore. They're looked for on `PATH`, Homebrew, Postgres.app and DBngin.
+  - `pg_dump`/`pg_restore`/`psql`, `mysqldump`/`mysql` and `mongodump`/`mongorestore` for backup and restore. They're looked for on `PATH`, Homebrew, Postgres.app and DBngin.
   - Docker (OrbStack works) for the test servers.
 - **For `npm run audit`:** `cargo install --locked cargo-deny cargo-audit`. The audit needs the network.
 

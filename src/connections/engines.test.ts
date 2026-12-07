@@ -101,6 +101,7 @@ test("engineId is the flavor when there is one, and the capability checks follow
   assert.equal(engineId({ ...base, flavor: "cockroach" }), "cockroach");
   assert.ok(dumps(base) && managesUsers(base) && hasProcesses(base));
   assert.ok(!dumps({ ...base, flavor: "cockroach" }) && !managesUsers({ ...base, flavor: "cockroach" }));
-  assert.ok(!dumps({ ...base, kind: "mongodb" }) && !hasProcesses({ ...base, kind: "mongodb" }));
+  assert.ok(dumps({ ...base, kind: "mongodb" }) && !managesUsers({ ...base, kind: "mongodb" }), "mongodump, no user management");
+  assert.ok(!dumps({ ...base, kind: "cassandra" }) && !hasProcesses({ ...base, kind: "cassandra" }));
   assert.ok(!managesUsers({ ...base, kind: "duckdb" }) && !hasProcesses({ ...base, kind: "duckdb" }));
 });

@@ -61,25 +61,34 @@ async function loadSetup(c: Conn, setStatus: (t: string, k?: "" | "busy" | "erro
   }
 }
 
+/** Example flags for each engine's dump and restore tools. */
+const FLAGS: Record<string, [dump: string, restore: string]> = {
+  postgres: ["e.g. --no-owner --exclude-table=logs", "e.g. --no-owner --clean"],
+  mongodb: ["e.g. --excludeCollection=logs", "e.g. --drop"],
+};
+const flagsHint = (kind: string, restore: boolean) => (FLAGS[kind] ?? ["e.g. --routines --events", "e.g. --force"])[restore ? 1 : 0];
+
 export async function openBackup(c: Conn, database?: string | null) {
   const lite = c.kind === "sqlite";
+  const mongo = c.kind === "mongodb";
   const db = el("select");
   const contents = el("select", {}, option("all", "Schema and data"), option("schema", "Schema only"), option("data", "Data only"));
   const format = el("select", {}, option("sql", "Plain SQL"), option("custom", "Custom archive (pg_restore)"));
-  const flags = el("input", { placeholder: c.kind === "postgres" ? "e.g. --no-owner --exclude-table=logs" : "e.g. --routines --events" });
+  const flags = el("input", { placeholder: flagsHint(c.kind, false) });
   const gzip = el("input", { type: "checkbox" });
   const path = el("input", { placeholder: "Choose where to save" });
   const settings = el("fieldset", {}, row("Database", db), row("Contents", contents), row("Format", format), row("Custom flags", flags),
     el("label", { className: "check" }, gzip, "Compress with gzip"));
   const { d, footer, setStatus } = modal(`Back up ${c.name}`, "tools-window", settings, el("fieldset", {}, row("File", pick(path, () => choosePath()))));
   format.parentElement!.hidden = c.kind !== "postgres";
+  contents.parentElement!.hidden = mongo; // mongodump's archive holds the collections, documents and indexes together
   const cancel = el("button", { type: "button", textContent: "Cancel" });
   const start = el("button", { type: "button", className: "primary", textContent: "Start backup", disabled: true });
   cancel.onclick = () => d.close();
   footer.append(el("span", { className: "spacer" }), cancel, start);
   d.showModal();
 
-  const ext = () => (lite ? ".sqlite" : format.value === "custom" ? ".dump" : ".sql") + (gzip.checked && !lite ? ".gz" : "");
+  const ext = () => (lite ? ".sqlite" : mongo ? ".archive" : format.value === "custom" ? ".dump" : ".sql") + (gzip.checked && !lite ? ".gz" : "");
   const defaultName = () => `${lite ? fileName(c.name) : db.value || c.name}-${new Date().toISOString().slice(0, 10)}${ext()}`;
   async function choosePath() {
     const p = await saveFileDialog({ defaultPath: path.value || defaultName() });
@@ -122,10 +131,10 @@ export async function openBackup(c: Conn, database?: string | null) {
 
 export async function openRestore(c: Conn, database: string | null | undefined, confirm: Confirm) {
   const lite = c.kind === "sqlite";
-  const path = el("input", { placeholder: "A backup file (.sql, .sql.gz, .dump)" });
+  const path = el("input", { placeholder: c.kind === "mongodb" ? "A mongodump archive (.archive, .archive.gz)" : "A backup file (.sql, .sql.gz, .dump)" });
   const into = el("select");
   const newName = el("input", { placeholder: "new database name" });
-  const flags = el("input", { placeholder: c.kind === "postgres" ? "e.g. --no-owner --clean" : "e.g. --force" });
+  const flags = el("input", { placeholder: flagsHint(c.kind, true) });
   const target = el("fieldset", {}, row("Into", el("span", { className: "pick" }, into, newName)), row("Custom flags", flags));
   const { d, footer, setStatus } = modal(`Restore into ${c.name}`, "tools-window", el("fieldset", {}, row("File", pick(path, () => chooseFile()))), target);
   newName.hidden = true;
@@ -162,7 +171,7 @@ export async function openRestore(c: Conn, database: string | null | undefined, 
     const name = create ? newName.value.trim() : into.value;
     if (!lite && !name) return setStatus("Name the new database.", "error");
     const where = lite ? c.name : create ? `a new database "${name}"` : `"${name}"`;
-    if (!(await confirm(`Restore ${fileName(path.value)} into ${where}? Existing tables and data can be overwritten.`, "Restore"))) return;
+    if (!(await confirm(`Restore ${fileName(path.value)} into ${where}? Existing ${c.kind === "mongodb" ? "collections" : "tables"} and data can be overwritten.`, "Restore"))) return;
     start.disabled = true;
     setStatus("Starting…", "busy");
     try {

@@ -42,6 +42,7 @@ Notable failure modes:
 | --- | --- | --- |
 | `pg_dump`, `pg_restore`, `psql` | Postgres backup and restore | Found on `PATH`, Homebrew, Postgres.app, DBngin; the oldest version not older than the server wins. The password goes in `PGPASSWORD`, never in arguments |
 | `mysqldump`, `mysql` | MySQL/MariaDB backup and restore | Same search; `MYSQL_PWD`; TLS and tunnels mirrored as flags. mysqldump has no connect-timeout flag (Cancel covers it) |
+| `mongodump`, `mongorestore` | MongoDB backup and restore (one `--archive`) | Same search; the newest version wins, since the database tools (100.x) work with every supported server. The password goes in a `--config` file (mode 0600, removed after the job), never in arguments; TLS and tunnels go in the `--uri` |
 | `git` | Themes and plugins from a Git repository | Shallow clone, HTTPS only, no prompts, no LFS, two-minute limit |
 | `docker ps`, `lsof` | Find Local Databases | Published ports and listening database processes |
 | `/bin/sh -c` | A connection's startup script | The user's own script; nothing interpolated into it |

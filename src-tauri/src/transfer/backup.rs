@@ -1,5 +1,6 @@
-//! Backup and restore. Postgres and MySQL/MariaDB run the server's own client tools (`pg_dump`, `pg_restore`,
-//! `psql`, `mysqldump`, `mysql`) as child processes; SQLite copies pages with its online backup API. Each job
+//! Backup and restore. Postgres, MySQL/MariaDB and `MongoDB` run the server's own client tools (`pg_dump`,
+//! `pg_restore`, `psql`, `mysqldump`, `mysql`, `mongodump`, `mongorestore`) as child processes; SQLite copies pages
+//! with its online backup API. Each job
 //! runs on its own thread, reports `backup-progress` events and ends with one `backup-done` event.
 
 use crate::connect::ssh::expand_home;
@@ -41,6 +42,8 @@ fn names(engine: Engine, role: Role) -> &'static [&'static str] {
         (Engine::Postgres, Role::Dump) => &["pg_dump"],
         (Engine::Postgres, Role::Archive) => &["pg_restore"],
         (Engine::Postgres, Role::Script) => &["psql"],
+        (Engine::Mongodb, Role::Dump) => &["mongodump"],
+        (Engine::Mongodb, Role::Archive | Role::Script) => &["mongorestore"],
         (_, Role::Dump | Role::Archive) => &["mariadb-dump", "mysqldump"],
         (_, Role::Script) => &["mariadb", "mysql"],
     }
@@ -142,6 +145,14 @@ fn version_key(engine: Engine, version: &str) -> (u32, u32) {
 /// (MySQL or MariaDB) and the oldest version that isn't older than the server. `pg_dump` refuses servers newer
 /// than itself, and newer tools write SQL an older server may reject.
 fn pick(engine: Engine, server: &str, found: &[Tools]) -> Result<usize> {
+    if engine == Engine::Mongodb {
+        // The database tools have their own versions (100.x) and work with every supported server: the newest.
+        return found.len().checked_sub(1).ok_or_else(|| Error::NoTools {
+            tool: "mongodump",
+            server: server.to_string(),
+            found: String::new(),
+        });
+    }
     let mariadb = server.starts_with("MariaDB");
     let want = parse_version(server).map_or_default(|v| version_key(engine, &v));
     found.iter().position(|t| t.mariadb == mariadb && version_key(engine, &t.version) >= want).ok_or_else(|| {
@@ -254,6 +265,111 @@ fn my_args(saved: &Saved, tunnel_port: Option<u16>, mariadb_tool: bool) -> Resul
         a.push("--enable-cleartext-plugin".into());
     }
     Ok(a)
+}
+
+/// The connection string for `mongodump` and `mongorestore`, mirroring how the app connects: without the password
+/// (it goes in [`MongoSecret`]), through the tunnel's port when there is one, with the TLS settings as URI options.
+/// The database in the path is dropped, because the tools refuse a `--db` that differs from it; it stays the
+/// database the user signs in to, as `authSource`.
+fn mongo_uri(saved: &Saved, tunnel_port: Option<u16>) -> Result<String> {
+    use url::form_urlencoded::byte_serialize;
+    let bad = || Error::Invalid("not a mongodb:// or mongodb+srv:// connection string");
+    let (scheme, rest) = saved.url.split_once("://").ok_or_else(bad)?;
+    if scheme != "mongodb" && scheme != "mongodb+srv" {
+        return Err(bad());
+    }
+    let (authority, after) = rest.split_at(rest.find(['/', '?']).unwrap_or(rest.len()));
+    let (path, query) = after.split_once('?').unwrap_or((after, ""));
+    let (user, mut hosts) = match authority.rsplit_once('@') {
+        Some((info, hosts)) => (Some(info.split_once(':').map_or(info, |(u, _)| u)), hosts.to_string()),
+        None => (None, authority.to_string()),
+    };
+    let mut params: Vec<String> = query.split('&').filter(|p| !p.is_empty()).map(str::to_string).collect();
+    let has = |params: &[String], key: &str| {
+        params.iter().any(|p| p.split('=').next().is_some_and(|k| k.eq_ignore_ascii_case(key)))
+    };
+    let database = path.trim_start_matches('/');
+    if !database.is_empty() && !has(&params, "authSource") {
+        params.push(format!("authSource={database}"));
+    }
+    if let Some(port) = tunnel_port {
+        // One server, through the tunnel, as the app connects.
+        hosts = format!("127.0.0.1:{port}");
+        params.retain(|p| !p.to_ascii_lowercase().starts_with("directconnection="));
+        params.push("directConnection=true".into());
+    }
+    let tls = &saved.tls;
+    let file = |path: &str| -> Result<String> {
+        Ok(byte_serialize(expand_home(path)?.display().to_string().as_bytes()).collect())
+    };
+    match tls.mode {
+        TlsMode::Disable => params.push("tls=false".into()),
+        // Prefer leaves TLS to the URL (on for mongodb+srv://, or with ?tls=true), as in the app.
+        TlsMode::Prefer if tls.ca.is_empty() && tls.cert.is_empty() => {}
+        mode => {
+            params.push("tls=true".into());
+            if !tls.ca.is_empty() {
+                params.push(format!("tlsCAFile={}", file(&tls.ca)?));
+            }
+            if !tls.cert.is_empty() {
+                params.push(format!("tlsCertificateKeyFile={}", file(&tls.cert)?));
+            }
+            if matches!(mode, TlsMode::Prefer | TlsMode::Require) && tls.ca.is_empty() {
+                params.push("tlsInsecure=true".into());
+            }
+        }
+    }
+    let user = user.map_or_default(|u| format!("{u}@"));
+    Ok(format!("{scheme}://{user}{hosts}/?{}", params.join("&")))
+}
+
+/// A config file holding the password for `mongodump` or `mongorestore` (`--config`), readable only by the user
+/// and removed when dropped. The tools take a password only there, on the command line or at a prompt.
+struct MongoSecret(PathBuf);
+
+impl MongoSecret {
+    fn write(dir: &Path, password: Option<&SecretString>) -> Result<Option<MongoSecret>> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let Some(password) = password.filter(|p| !p.expose_secret().is_empty()) else { return Ok(None) };
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let path = dir.join(format!("mongo-tool-{}-{n}.yaml", std::process::id()));
+        // A JSON string is a YAML double-quoted scalar, so any password survives.
+        let text = format!("password: {}\n", serde_json::to_string(password.expose_secret())?);
+        crate::assistant::mcp::write_private(&path, text.as_bytes())?;
+        Ok(Some(MongoSecret(path)))
+    }
+}
+
+impl Drop for MongoSecret {
+    fn drop(&mut self) {
+        // Already gone is fine; a leftover holds one password in a file only this user can read.
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// `mongodump` writing an archive of `database` to its stdout, or `mongorestore` reading one on its stdin into
+/// `database` (whatever database it was dumped from).
+fn mongo_command(
+    tools: &Tools,
+    role: Role,
+    uri: &str,
+    secret: Option<&MongoSecret>,
+    database: &str,
+    flags: &str,
+) -> Result<Command> {
+    let flags = custom_flags(flags)?;
+    let mut cmd = Command::new(tools.exe(Engine::Mongodb, role)?);
+    cmd.arg(format!("--uri={uri}"));
+    if let Some(secret) = secret {
+        cmd.arg(format!("--config={}", secret.0.display()));
+    }
+    cmd.arg("--archive");
+    match role {
+        Role::Dump => cmd.arg(format!("--db={database}")),
+        Role::Archive | Role::Script => cmd.args(["--nsFrom=$db$.$coll$", &format!("--nsTo={database}.$coll$")]),
+    };
+    cmd.args(flags);
+    Ok(cmd)
 }
 
 /// The user's extra flags, one argument per whitespace-separated word.
@@ -784,8 +900,42 @@ pub struct Setup {
     problem: Option<String>,
 }
 
+/// The saved connection when it is a `MongoDB` one, which has no SQL session to open.
+fn mongo_saved(app: &AppHandle, name: &str) -> Result<Option<Saved>> {
+    app.state::<crate::Open>().unlocked()?;
+    let name = crate::saved_name(name);
+    let saved = crate::connect::store::load(&crate::dir(app)?)?.into_iter().find(|c| c.name == name);
+    Ok(saved.filter(|c| c.kind == Engine::Mongodb))
+}
+
+/// The `MongoDB` tools a job uses: the folder the user chose, else the newest installed.
+async fn mongo_tools(chosen: Option<&Path>, server: &str) -> Result<Tools> {
+    if let Some(path) = chosen {
+        return Ok(Tools::chosen(path));
+    }
+    let mut found = discover(Engine::Mongodb).await;
+    let i = pick(Engine::Mongodb, server, &found)?;
+    Ok(found.swap_remove(i))
+}
+
 #[tauri::command]
 pub async fn backup_setup(app: AppHandle, name: String) -> Result<Setup> {
+    if let Some(saved) = mongo_saved(&app, &name)? {
+        let job = crate::nosql::mongo::open_for_job(saved).await?;
+        let tools = discover(Engine::Mongodb).await;
+        let (matched, problem) = match pick(Engine::Mongodb, &job.server, &tools) {
+            Ok(i) => (Some(i), None),
+            Err(e) => (None, Some(e.to_string())),
+        };
+        return Ok(Setup {
+            server: job.server,
+            databases: job.databases,
+            database: Some(job.database),
+            tools,
+            matched,
+            problem,
+        });
+    }
     let mut live = crate::open_saved(&app.state::<crate::Open>(), &crate::dir(&app)?, &name).await?;
     if matches!(live.saved.kind, Engine::Duckdb | Engine::Mssql | Engine::Clickhouse | Engine::Libsql | Engine::D1) {
         return Err(no_backup_tool(live.saved.kind));
@@ -825,6 +975,21 @@ async fn tools_for(live: &mut crate::Live, chosen: Option<&Path>) -> Result<Tool
 /// connection (and SSH tunnel), so it carries on whatever the workspace does.
 #[tauri::command]
 pub async fn start_backup(app: AppHandle, name: String, request: BackupRequest) -> Result<u64> {
+    if let Some(saved) = mongo_saved(&app, &name)? {
+        if request.contents != Contents::All {
+            return Err(Error::Invalid("a MongoDB backup holds the collections, their documents and indexes together"));
+        }
+        let job = crate::nosql::mongo::open_for_job(saved).await?;
+        let tools = mongo_tools(request.tools.as_deref(), &job.server).await?;
+        let uri = mongo_uri(&job.saved, job.tunnel.as_ref().map(|t| t.port))?;
+        let secret = MongoSecret::write(&crate::dir(&app)?, job.password.as_ref())?;
+        let cmd = mongo_command(&tools, Role::Dump, &uri, secret.as_ref(), &request.database, &request.flags)?;
+        let tunnel = job.tunnel; // the tool connects through it
+        return Ok(start(&app, move |stop, report| {
+            let _kept = (tunnel, secret);
+            backup_with_tool(cmd, &request.path, request.gzip, stop, report)
+        }));
+    }
     let mut live = crate::open_saved(&app.state::<crate::Open>(), &crate::dir(&app)?, &name).await?;
     if matches!(live.saved.kind, Engine::Duckdb | Engine::Mssql | Engine::Clickhouse | Engine::Libsql | Engine::D1) {
         return Err(no_backup_tool(live.saved.kind));
@@ -857,6 +1022,23 @@ pub async fn start_restore(
     confirmed: bool,
     unlock: Option<crate::safety::Unlock>,
 ) -> Result<u64> {
+    if let Some(saved) = mongo_saved(&app, &name)? {
+        let job = crate::nosql::mongo::open_for_job(saved).await?;
+        crate::safety::check(job.saved.safety, false, confirmed, unlock.as_ref(), job.password.as_ref()).await?;
+        if request.database.trim().is_empty() {
+            return Err(Error::Invalid("choose the database to restore into"));
+        }
+        let dump = open_dump(&request.path)?;
+        let tools = mongo_tools(request.tools.as_deref(), &job.server).await?;
+        let uri = mongo_uri(&job.saved, job.tunnel.as_ref().map(|t| t.port))?;
+        let secret = MongoSecret::write(&crate::dir(&app)?, job.password.as_ref())?;
+        let cmd = mongo_command(&tools, Role::Archive, &uri, secret.as_ref(), &request.database, &request.flags)?;
+        let tunnel = job.tunnel;
+        return Ok(start(&app, move |stop, report| {
+            let _kept = (tunnel, secret);
+            run_tool(cmd, Feed::In(dump), stop, report)
+        }));
+    }
     let mut live = crate::open_saved(&app.state::<crate::Open>(), &crate::dir(&app)?, &name).await?;
     let (level, password) = (live.saved.safety, live.password.as_ref());
     crate::safety::check(level, false, confirmed, unlock.as_ref(), password).await?;
@@ -1138,6 +1320,87 @@ mod tests {
         let err = restore_sqlite(&bogus, None, &mut live, &Stop::default(), &quiet).unwrap_err();
         assert_eq!(err.to_string(), "the file isn't a SQLite database, or has a different passphrase");
         live.execute("insert into t values (1)", []).unwrap();
+    }
+
+    #[test]
+    fn mongo_uri_should_drop_the_password_and_path_and_keep_the_sign_in_database() {
+        let s = saved(Engine::Mongodb, "mongodb://ann:secret@db.example:27017/app?replicaSet=rs0");
+        assert_eq!(mongo_uri(&s, None).unwrap(), "mongodb://ann@db.example:27017/?replicaSet=rs0&authSource=app");
+        let s = saved(Engine::Mongodb, "mongodb://ann@a:1,b:2/app?authSource=admin");
+        assert_eq!(mongo_uri(&s, None).unwrap(), "mongodb://ann@a:1,b:2/?authSource=admin");
+        let s = saved(Engine::Mongodb, "mongodb+srv://cluster.example");
+        assert_eq!(mongo_uri(&s, None).unwrap(), "mongodb+srv://cluster.example/?");
+        assert!(mongo_uri(&saved(Engine::Mongodb, "postgres://x"), None).is_err());
+    }
+
+    #[test]
+    fn mongo_uri_should_go_through_the_tunnel_and_carry_the_tls_settings() {
+        let mut s = saved(Engine::Mongodb, "mongodb://ann@a:1,b:2/?directConnection=false");
+        assert_eq!(mongo_uri(&s, Some(4000)).unwrap(), "mongodb://ann@127.0.0.1:4000/?directConnection=true");
+        s.tls.mode = TlsMode::Disable;
+        assert_eq!(mongo_uri(&s, None).unwrap(), "mongodb://ann@a:1,b:2/?directConnection=false&tls=false");
+        s.tls = Tls { mode: TlsMode::Require, ..Tls::default() };
+        assert!(mongo_uri(&s, None).unwrap().ends_with("&tls=true&tlsInsecure=true"));
+        s.tls = Tls { mode: TlsMode::VerifyFull, ca: "/c a.pem".into(), cert: "/me.pem".into(), key: "/me.pem".into() };
+        assert!(
+            mongo_uri(&s, None).unwrap().ends_with("&tls=true&tlsCAFile=%2Fc+a.pem&tlsCertificateKeyFile=%2Fme.pem")
+        );
+    }
+
+    #[test]
+    fn mongo_secret_should_hold_the_password_privately_until_dropped() {
+        let dir = scratch("mongo-secret");
+        assert!(MongoSecret::write(&dir, None).unwrap().is_none());
+        let secret = MongoSecret::write(&dir, Some(&SecretString::from("p\"w:d"))).unwrap().unwrap();
+        assert_eq!(std::fs::read_to_string(&secret.0).unwrap(), "password: \"p\\\"w:d\"\n");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&secret.0).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        let path = secret.0.clone();
+        drop(secret);
+        assert!(!path.exists());
+    }
+
+    /// Dumps a scratch database with the installed mongodump and restores it into a second one with mongorestore.
+    /// `DBM_MONGO_URL` and `DBM_MONGO_PASSWORD` point elsewhere than `scripts/test-env.sh`'s server.
+    #[test]
+    #[ignore = "needs a local MongoDB and the MongoDB database tools"]
+    fn mongo_backup_and_restore_should_round_trip() {
+        tauri::async_runtime::block_on(async {
+            let url = std::env::var("DBM_MONGO_URL")
+                .unwrap_or_else(|_| "mongodb://tm@127.0.0.1:27018/?authSource=admin".into());
+            let password =
+                SecretString::from(std::env::var("DBM_MONGO_PASSWORD").unwrap_or_else(|_| "testpass".into()));
+            let (source, target) =
+                (format!("dbm_backup_{}", std::process::id()), format!("dbm_restore_{}", std::process::id()));
+            let mut options = mongodb::options::ClientOptions::parse(&url).await.unwrap();
+            options.credential.as_mut().unwrap().password = Some(password.expose_secret().to_string());
+            let client = mongodb::Client::with_options(options).unwrap();
+            let pets = client.database(&source).collection::<mongodb::bson::Document>("pets");
+            pets.insert_many([mongodb::bson::doc! { "n": 1 }, mongodb::bson::doc! { "n": 2 }]).await.unwrap();
+
+            let dir = scratch("mongo");
+            let s = saved(Engine::Mongodb, &url);
+            let found = discover(Engine::Mongodb).await;
+            let t = &found[pick(Engine::Mongodb, "MongoDB", &found).unwrap()];
+            let uri = mongo_uri(&s, None).unwrap();
+            let secret = MongoSecret::write(&dir, Some(&password)).unwrap();
+            let path = dir.join("dump.archive.gz");
+            let dump = mongo_command(t, Role::Dump, &uri, secret.as_ref(), &source, "").unwrap();
+            let backed_up = backup_with_tool(dump, &path, true, &Stop::default(), &quiet);
+            let restored = backed_up.and_then(|()| {
+                let cmd = mongo_command(t, Role::Archive, &uri, secret.as_ref(), &target, "").unwrap();
+                run_tool(cmd, Feed::In(open_dump(&path).unwrap()), &Stop::default(), &quiet)
+            });
+            let copied = client.database(&target).collection::<mongodb::bson::Document>("pets");
+            let count = copied.count_documents(mongodb::bson::doc! {}).await;
+            client.database(&source).drop().await.unwrap();
+            client.database(&target).drop().await.unwrap();
+            restored.unwrap();
+            assert_eq!(count.unwrap(), 2);
+        });
     }
 
     /// Backs up a scratch database with the installed mysqldump, restores it into a second one, then drops both.

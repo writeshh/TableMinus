@@ -146,6 +146,28 @@ async fn open_session(
     Ok(Session { client, db, saved, password, _tunnel: tunnel })
 }
 
+/// A session of its own for a backup or restore job, opened like the workspace's: the tool connects through its SSH
+/// tunnel, which lives as long as `tunnel`.
+pub(crate) struct ForJob {
+    pub saved: Saved,
+    pub password: Option<SecretString>,
+    pub tunnel: Option<crate::connect::ssh::Tunnel>,
+    pub server: String,
+    pub databases: Vec<String>,
+    /// The connection string's database, or "test".
+    pub database: String,
+}
+
+pub(crate) async fn open_for_job(saved: Saved) -> Result<ForJob> {
+    let password = store::password_for(&saved)?;
+    let ssh_secret = if saved.ssh.is_some() { store::stored(store::Secret::Ssh, &saved.name)? } else { None };
+    let s = open_session(saved, password, ssh_secret, None).await?;
+    let server = info(&s).await?.server;
+    let databases = s.client.list_database_names().await?;
+    let Session { saved, password, _tunnel: tunnel, db, .. } = s;
+    Ok(ForJob { saved, password, tunnel, server, databases, database: db })
+}
+
 /// What the workspace header shows, in the shape `connect` gives for SQL: the collections are its tables.
 #[derive(Debug, Serialize)]
 pub struct Info {

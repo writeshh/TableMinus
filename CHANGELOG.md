@@ -15,6 +15,9 @@ version in `src-tauri/tauri.conf.json`.
   (`SELECT purge_audit()`) now waits for your Allow, as a write does. Before, a read-write token ran it unasked.
 - Fixed: on Redis, MongoDB, DynamoDB, Elasticsearch and Cassandra, Tools › Show Diagram, Metrics Board and Run Custom
   Script were on but could not work, because they run SQL. They now show only for SQL connections.
+- New: back up and restore MongoDB databases with Tools › Backup… and Restore…, also from the Tools button. They use
+  mongodump and mongorestore from the MongoDB Database Tools, which you install. A backup is one archive file,
+  gzipped when asked, and a restore can go into another database.
 
 ## 1.2.0
 

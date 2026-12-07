@@ -89,7 +89,7 @@ export const isFile = (kind: string) => kind === "sqlite" || kind === "duckdb";
 // SQL Server and ClickHouse back up with their own statements.
 // libSQL and D1 have their own (turso db shell .dump, wrangler d1 export).
 export const dumps = (c: Saved) =>
-  c.flavor !== "cockroach" && !["duckdb", "mssql", "clickhouse", "oracle", "bigquery", "libsql", "d1", "mongodb", "dynamodb", "elasticsearch", "cassandra"].includes(c.kind);
+  c.flavor !== "cockroach" && !["duckdb", "mssql", "clickhouse", "oracle", "bigquery", "libsql", "d1", "dynamodb", "elasticsearch", "cassandra"].includes(c.kind);
 export const managesUsers = (c: Saved) =>
   !isFile(c.kind) && c.flavor !== "cockroach" && !["mssql", "clickhouse", "oracle", "bigquery", "libsql", "d1", "mongodb", "dynamodb", "elasticsearch", "cassandra"].includes(c.kind);
 /** Engines with sessions to list and stop. */
