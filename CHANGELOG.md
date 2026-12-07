@@ -22,6 +22,8 @@ version in `src-tauri/tauri.conf.json`.
   tick, with All tables at the top. Import takes a CSV, JSON or SQL file.
 - New: export MongoDB collections to JSON (an array of Extended JSON documents, as mongoimport reads) or CSV (a
   column for each top-level field), from File › Export…, the Tools button or a collection's right-click menu.
+- New: Tools › Process List for MongoDB shows the server's running operations (currentOp), and Stop ends one
+  (killOp).
 
 ## 1.2.0
 

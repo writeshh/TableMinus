@@ -93,7 +93,7 @@ export const dumps = (c: Saved) =>
 export const managesUsers = (c: Saved) =>
   !isFile(c.kind) && c.flavor !== "cockroach" && !["mssql", "clickhouse", "oracle", "bigquery", "libsql", "d1", "mongodb", "dynamodb", "elasticsearch", "cassandra"].includes(c.kind);
 /** Engines with sessions to list and stop. */
-export const hasProcesses = (c: Saved) => !isFile(c.kind) && !["libsql", "d1", "mongodb", "dynamodb", "elasticsearch", "cassandra"].includes(c.kind);
+export const hasProcesses = (c: Saved) => !isFile(c.kind) && !["libsql", "d1", "dynamodb", "elasticsearch", "cassandra"].includes(c.kind);
 
 /** How the connection form differs for engines whose fields mean something else (`data-f` names the field). */
 export const FORM_SHAPES: Record<string, { hide: string[]; label?: Record<string, string>; placeholder?: Record<string, string> }> = {

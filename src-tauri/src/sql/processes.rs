@@ -45,6 +45,10 @@ const MYSQL: &str = "select id as `Id`, user as `User`, host as `Host`, db as `D
 
 #[tauri::command]
 pub async fn processes(app: AppHandle, sessions: State<'_, Sessions>, name: String) -> Result<QueryResult> {
+    app.state::<crate::Open>().unlocked()?;
+    if let Some(ops) = crate::nosql::mongo::ops::processes(&app, &name).await? {
+        return Ok(ops);
+    }
     let mut sessions = sessions.0.lock().await;
     let live = match sessions.entry(name.clone()) {
         Entry::Occupied(e) => e.into_mut(),
@@ -60,7 +64,7 @@ pub async fn processes(app: AppHandle, sessions: State<'_, Sessions>, name: Stri
         Engine::Mssql => MSSQL,
         Engine::Clickhouse => CLICKHOUSE,
         Engine::Redis => return Err(Error::Invalid("Redis clients show in the console: CLIENT LIST")),
-        Engine::Mongodb => return Err(Error::Invalid("MongoDB operations show in the shell: db.currentOp()")),
+        Engine::Mongodb => return Err(Error::Invalid("MongoDB lists its operations on its own session")), // see above
         Engine::Dynamodb => return Err(Error::Invalid("DynamoDB has no process list")),
         Engine::Elasticsearch => return Err(Error::Invalid("Elasticsearch tasks show in the console: GET /_tasks")),
         Engine::Cassandra => return Err(Error::Invalid("Cassandra has no process list here (nodetool tpstats)")),
@@ -77,6 +81,7 @@ pub async fn processes(app: AppHandle, sessions: State<'_, Sessions>, name: Stri
 /// Stops process `id`: its running query, or with `connection` the whole session.
 #[tauri::command]
 pub async fn kill_process(
+    app: AppHandle,
     open: State<'_, crate::Open>,
     sessions: State<'_, Sessions>,
     name: String,
@@ -84,6 +89,9 @@ pub async fn kill_process(
     connection: bool,
 ) -> Result<()> {
     open.unlocked()?;
+    if crate::nosql::mongo::ops::kill(&app, &name, &id).await?.is_some() {
+        return Ok(()); // an operation has no connection of its own to close
+    }
     let mut sessions = sessions.0.lock().await;
     let live = sessions.get_mut(&name).ok_or(Error::NotConnected)?;
     let number = || id.parse::<u64>().map_err(|_| Error::Invalid("a process id is a number"));
@@ -134,7 +142,7 @@ pub async fn kill_process(
             return Err(Error::Invalid("SQLite-based engines and DuckDB have no process list"));
         }
         Engine::Redis => return Err(Error::Invalid("Redis clients show in the console: CLIENT LIST")),
-        Engine::Mongodb => return Err(Error::Invalid("MongoDB operations show in the shell: db.currentOp()")),
+        Engine::Mongodb => return Err(Error::Invalid("MongoDB lists its operations on its own session")), // see above
         Engine::Dynamodb => return Err(Error::Invalid("DynamoDB has no process list")),
         Engine::Elasticsearch => return Err(Error::Invalid("Elasticsearch tasks show in the console: GET /_tasks")),
         Engine::Cassandra => return Err(Error::Invalid("Cassandra has no process list here (nodetool tpstats)")),

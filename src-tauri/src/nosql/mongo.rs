@@ -3,6 +3,7 @@
 //! ([`shell`]) run as the operations they record, each through safe mode.
 
 pub mod export;
+pub mod ops;
 pub mod shell;
 
 use crate::connect::store::{self, Saved};
