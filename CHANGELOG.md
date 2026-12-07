@@ -6,6 +6,10 @@ version in `src-tauri/tauri.conf.json`.
 
 ## Unreleased
 
+- Security: DuckDB connections no longer let SQL read or write files and URLs other than the database. Before, a
+  query that only reads, from an AI agent or a plugin too, could read any file on your Mac, such as your SSH keys.
+- Changed: to use `read_csv`, `read_parquet`, `COPY`, `ATTACH` or extensions on a DuckDB connection, turn on "Let SQL
+  read and write other files" in the connection's More options. Then reconnect.
 - Security: ClickHouse connections on an HTTPS port (8443 or 443) with the default TLS setting now check the
   server's certificate and host name. Before, a machine between you and the server could read the password.
 - Security: importing connections now shows each connection's startup SQL too, beside its startup shell command,
@@ -13,27 +17,6 @@ version in `src-tauri/tauri.conf.json`.
   write to the database, or on DuckDB to a file on your Mac.
 - Security: an AI agent's query through the MCP server that looks like a read but calls a function that writes
   (`SELECT purge_audit()`) now waits for your Allow, as a write does. Before, a read-write token ran it unasked.
-- New: an UPDATE or DELETE without a WHERE asks first, at every safe mode level, Silent included. The question names
-  the table whose rows would all change. AI agents' queries through the MCP server wait for your Allow too. Settings
-  › Security turns it off.
-- Security: DuckDB connections no longer let SQL read or write files and URLs other than the database. Before, a
-  query that only reads, from an AI agent or a plugin too, could read any file on your Mac, such as your SSH keys.
-- Changed: to use `read_csv`, `read_parquet`, `COPY`, `ATTACH` or extensions on a DuckDB connection, turn on "Let SQL
-  read and write other files" in the connection's More options. Then reconnect.
-- Fixed: on Redis, MongoDB, DynamoDB, Elasticsearch and Cassandra, Tools › Show Diagram, Metrics Board and Run Custom
-  Script were on but could not work, because they run SQL. They now show only for SQL connections.
-- New: back up and restore MongoDB databases with Tools › Backup… and Restore…, also from the Tools button. They use
-  mongodump and mongorestore from the MongoDB Database Tools, which you install. A backup is one archive file,
-  gzipped when asked, and a restore can go into another database.
-- New: File › Export… (⇧⌘E) and Import…, also in the Tools button. Export lists every table of the database to
-  tick, with All tables at the top. Import takes a CSV, JSON or SQL file.
-- New: export MongoDB collections to JSON (an array of Extended JSON documents, as mongoimport reads) or CSV (a
-  column for each top-level field), from File › Export…, the Tools button or a collection's right-click menu.
-- New: import a JSON or CSV file into a MongoDB collection, from File › Import…, the Tools button or a collection's
-  right-click menu. JSON can be an array or one document per line, as mongoexport writes, in Extended JSON. You can
-  rename or skip each field, and choose to stop at, skip or replace a document whose _id is already there.
-- New: Tools › Process List for MongoDB shows the server's running operations (currentOp), and Stop ends one
-  (killOp).
 - Security: the files TableMinus keeps (connections, query history, saved queries, chats, settings) are readable only
   by you, from their next save. Query history saves password literals masked, as the console log shows them.
 - Security: a local AI agent (Claude Code, Codex, Gemini CLI) now starts in the app's cache folder. Before, it
@@ -49,6 +32,25 @@ version in `src-tauri/tauri.conf.json`.
 - Security: the first connect to an SSH server now shows its key fingerprint and asks whether to trust it, as `ssh`
   does. Before, the key was trusted without a word, so a machine in the middle on that first connect got the SSH
   password and stayed trusted in ~/.ssh/known_hosts.
+- Security: updated serde_json, which could run out of stack on deeply nested JSON from a file or an AI agent,
+  and curve25519-dalek, which the SSH library uses.
+- New: an UPDATE or DELETE without a WHERE asks first, at every safe mode level, Silent included. The question names
+  the table whose rows would all change. AI agents' queries through the MCP server wait for your Allow too. Settings
+  › Security turns it off.
+- New: back up and restore MongoDB databases with Tools › Backup… and Restore…, also from the Tools button. They use
+  mongodump and mongorestore from the MongoDB Database Tools, which you install. A backup is one archive file,
+  gzipped when asked, and a restore can go into another database.
+- New: File › Export… (⇧⌘E) and Import…, also in the Tools button. Export lists every table of the database to
+  tick, with All tables at the top. Import takes a CSV, JSON or SQL file.
+- New: export MongoDB collections to JSON (an array of Extended JSON documents, as mongoimport reads) or CSV (a
+  column for each top-level field), from File › Export…, the Tools button or a collection's right-click menu.
+- New: import a JSON or CSV file into a MongoDB collection, from File › Import…, the Tools button or a collection's
+  right-click menu. JSON can be an array or one document per line, as mongoexport writes, in Extended JSON. You can
+  rename or skip each field, and choose to stop at, skip or replace a document whose _id is already there.
+- New: Tools › Process List for MongoDB shows the server's running operations (currentOp), and Stop ends one
+  (killOp).
+- Fixed: on Redis, MongoDB, DynamoDB, Elasticsearch and Cassandra, Tools › Show Diagram, Metrics Board and Run Custom
+  Script were on but could not work, because they run SQL. They now show only for SQL connections.
 
 ## 1.2.0
 
