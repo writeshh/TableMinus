@@ -31,6 +31,8 @@ version in `src-tauri/tauri.conf.json`.
   column for each top-level field), from File › Export…, the Tools button or a collection's right-click menu.
 - New: Tools › Process List for MongoDB shows the server's running operations (currentOp), and Stop ends one
   (killOp).
+- Security: the files TableMinus keeps (connections, query history, saved queries, chats, settings) are readable only
+  by you, from their next save. Query history saves password literals masked, as the console log shows them.
 
 ## 1.2.0
 

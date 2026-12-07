@@ -78,14 +78,23 @@ pub fn folder(config: &Path, which: Location) -> Result<PathBuf> {
 }
 
 /// Writes to a temporary file next to `path`, then renames it over, so a crash mid-write leaves the old file whole.
+/// The file is readable only by the user (mode 0600): these files hold connections, query history and chats, and
+/// on Linux a home folder is often readable by every user.
 pub fn write_safely(path: &Path, bytes: &[u8]) -> Result<()> {
+    use std::io::Write;
     let failed = |source| Error::Write { path: path.display().to_string(), source };
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(failed)?;
     }
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(".tmp");
-    std::fs::write(&tmp, bytes).map_err(failed)?;
+    // A leftover temporary file would keep its old permissions, as `mode` only applies on creation.
+    let _ = std::fs::remove_file(&tmp);
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.open(&tmp).and_then(|mut f| f.write_all(bytes)).map_err(failed)?;
     std::fs::rename(&tmp, path).map_err(failed)
 }
 
@@ -148,7 +157,7 @@ pub fn set_location(app: AppHandle, which: Location, folder: Option<PathBuf>) ->
 }
 
 /// The JSON documents the UI keeps in files: one object each, keyed by connection name (settings: by setting).
-#[derive(Debug, Clone, Copy, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Doc {
     SqlTabs,
@@ -215,12 +224,51 @@ pub async fn read_doc(app: AppHandle, doc: Doc) -> Result<Option<String>> {
 #[tauri::command]
 pub async fn write_doc(app: AppHandle, doc: Doc, text: String) -> Result<()> {
     let path = doc.path(&config_dir(&app)?)?;
+    let text = if doc == Doc::History { masked_history(&text)? } else { text };
     tauri::async_runtime::spawn_blocking(move || write(&path, &text)).await?
+}
+
+/// The query history with password literals masked, as the console log masks them (`console::redact`): it is
+/// `{ connection: [{ sql, at, db }] }`, and only `sql` changes.
+fn masked_history(text: &str) -> Result<String> {
+    let mut all: serde_json::Value = serde_json::from_str(text)?;
+    let entries =
+        all.as_object_mut().into_iter().flat_map(|c| c.values_mut()).filter_map(serde_json::Value::as_array_mut);
+    for entry in entries.flatten() {
+        if let Some(serde_json::Value::String(sql)) = entry.get_mut("sql") {
+            let masked = crate::app::console::redact(sql).into_owned();
+            *sql = masked;
+        }
+    }
+    Ok(serde_json::to_string(&all)?)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Location, folder, read, relocate, write};
+    use super::{Location, folder, masked_history, read, relocate, write, write_safely};
+
+    #[test]
+    fn masked_history_should_hide_passwords_and_keep_the_rest() {
+        let text =
+            r#"{"prod":[{"sql":"alter user ann password 'hunter2'","at":1,"db":null},{"sql":"select 1","at":2}]}"#;
+        let masked: serde_json::Value = serde_json::from_str(&masked_history(text).unwrap()).unwrap();
+        assert_eq!(masked["prod"][0]["sql"], "alter user ann password '********'");
+        assert_eq!(masked["prod"][0]["at"], 1);
+        assert_eq!(masked["prod"][1]["sql"], "select 1");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn write_safely_should_leave_a_file_only_the_user_reads() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = temp_dir("private");
+        let path = dir.join("connections.json");
+        std::fs::write(&path, "{}").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        write_safely(&path, b"{\"a\":1}").unwrap();
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{\"a\":1}");
+    }
     use std::path::PathBuf;
 
     fn temp_dir(test: &str) -> PathBuf {
