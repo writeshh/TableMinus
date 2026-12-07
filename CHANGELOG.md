@@ -33,6 +33,8 @@ version in `src-tauri/tauri.conf.json`.
   (killOp).
 - Security: the files TableMinus keeps (connections, query history, saved queries, chats, settings) are readable only
   by you, from their next save. Query history saves password literals masked, as the console log shows them.
+- Security: a local AI agent (Claude Code, Codex, Gemini CLI) now starts in the app's cache folder. Before, it
+  started next to the file that holds the MCP bridge's read-write token.
 
 ## 1.2.0
 

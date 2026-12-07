@@ -374,7 +374,8 @@ pub async fn acp_start(
             "the MCP bridge (tableminus-mcp) isn't next to the app; build it with cargo build --bin tableminus-mcp",
         ));
     }
-    let cwd = app.path().app_config_dir()?.join("agent");
+    // Not in the config folder: mcp-bridge.json there holds the read-write bridge token, one `../` from the agent.
+    let cwd = app.path().app_cache_dir()?.join("agent");
     std::fs::create_dir_all(&cwd)?;
     let (token, value) = mcp.0.temporary_token("Assistant agent", vec![connection], true)?;
     let servers = json!([{ "name": "tableminus", "command": bridge, "args": [],
