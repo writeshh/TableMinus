@@ -8,6 +8,9 @@ version in `src-tauri/tauri.conf.json`.
 
 - Security: ClickHouse connections on an HTTPS port (8443 or 443) with the default TLS setting now check the
   server's certificate and host name. Before, a machine between you and the server could read the password.
+- Security: importing connections now shows each connection's startup SQL too, beside its startup shell command,
+  and asks whether to keep or drop them. Startup SQL runs outside safe mode on each connect, so a shared file could
+  write to the database, or on DuckDB to a file on your Mac.
 
 ## 1.2.0
 
