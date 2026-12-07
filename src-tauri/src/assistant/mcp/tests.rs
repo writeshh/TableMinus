@@ -26,10 +26,10 @@ struct Server {
     _running: super::server::Running,
 }
 
-fn saved(name: &str, url: &str) -> store::Saved {
+fn saved(name: &str, kind: Engine, url: &str) -> store::Saved {
     store::Saved {
         name: name.into(),
-        kind: Engine::Sqlite,
+        kind,
         url: url.into(),
         tag: "local".into(),
         safety: crate::safety::Safety::Silent,
@@ -46,18 +46,23 @@ fn saved(name: &str, url: &str) -> store::Saved {
 
 /// A server whose "lite" connection is open on an in-memory database with table `t` (one row).
 async fn server(test: &str) -> Server {
+    let setup = ["create table t(id integer primary key, name text)", "insert into t values (1, 'a')"];
+    server_on(test, Engine::Sqlite, ":memory:", &setup).await
+}
+
+/// A server whose "lite" connection is open on `url`, after `setup` ran there.
+async fn server_on(test: &str, kind: Engine, url: &str, setup: &[&str]) -> Server {
     let dir = std::env::temp_dir().join(format!("tableminus-{}-mcp-{test}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir); // left over from an earlier run, or not there at all
-    for c in [saved("lite", ":memory:"), saved("other", ":memory:")] {
+    for c in [saved("lite", kind, url), saved("other", Engine::Sqlite, ":memory:")] {
         store::save(&dir, c, None, None, None).unwrap();
     }
-    let mut conn =
-        Conn::open(Engine::Sqlite, ":memory:", None, &Tls::default(), &Options::default(), None).await.unwrap();
-    for sql in ["create table t(id integer primary key, name text)", "insert into t values (1, 'a')"] {
+    let mut conn = Conn::open(kind, url, None, &Tls::default(), &Options::default(), None).await.unwrap();
+    for sql in setup {
         conn.query(sql).await.unwrap();
     }
     let open = Open::default();
-    let live = Live { saved: saved("lite", ":memory:"), url: ":memory:".into(), password: None, conn, tunnel: None };
+    let live = Live { saved: saved("lite", kind, url), url: url.into(), password: None, conn, tunnel: None };
     open.insert("lite".into(), live).await;
 
     let (tx, events) = channel();
@@ -232,6 +237,47 @@ fn denied_writes_are_not_run() {
             call(s.port, READ_WRITE, "run_query", json!({ "connection": "lite", "sql": "select count(*) from t" }))
                 .await;
         assert!(rows.contains(r#"[["1"]]"#), "{rows}");
+    });
+}
+
+/// A function that writes passes the read-only parse. A read-write token's call runs where the database refuses
+/// writes, so it then waits for the user's Allow like any write. `DBM_PG_URL` points elsewhere.
+#[test]
+#[ignore = "needs a local Postgres"]
+fn a_function_that_writes_waits_for_the_users_allow() {
+    tauri::async_runtime::block_on(async {
+        let url = std::env::var("DBM_PG_URL").unwrap_or_else(|_| "postgres://postgres@127.0.0.1:5432/postgres".into());
+        // A real table: Postgres lets a read-only transaction write temporary ones.
+        let t = format!("dbm_mcp_bumped_{}", std::process::id());
+        let setup = [
+            format!("drop table if exists {t}"),
+            format!("create table {t} (n int)"),
+            format!(
+                "create function pg_temp.bump() returns int language sql as 'insert into {t} values (1) returning 1'"
+            ),
+        ];
+        let s = server_on("pg-bump", Engine::Postgres, &url, &setup.each_ref().map(String::as_str)).await;
+        let port = s.port;
+        let bump = json!({ "connection": "lite", "sql": "select pg_temp.bump()" });
+        let count = json!({ "connection": "lite", "sql": format!("select count(*) from {t}") });
+
+        let (args, rows) = (bump.clone(), count.clone());
+        let pending = tauri::async_runtime::spawn(async move { call(port, READ_WRITE, "run_query", args).await });
+        assert_eq!(answer_next(&s, false), "select pg_temp.bump()");
+        let (error, text) = pending.await.unwrap();
+        assert!(error && text.contains("denied"), "{text}");
+        let (_, counted) = call(port, READ_WRITE, "run_query", rows).await;
+
+        let pending = tauri::async_runtime::spawn(async move { call(port, READ_WRITE, "run_query", bump).await });
+        answer_next(&s, true);
+        let (error, text) = pending.await.unwrap();
+        let (_, counted_after) = call(port, READ_WRITE, "run_query", count).await;
+
+        s.shared.update(|c| c.approval = false).unwrap();
+        call(port, READ_WRITE, "run_query", json!({ "connection": "lite", "sql": format!("drop table {t}") })).await;
+        assert!(counted.contains(r#"[["0"]]"#), "the denied call wrote nothing: {counted}");
+        assert!(!error && text.contains(r#"[["1"]]"#), "{text}");
+        assert!(counted_after.contains(r#"[["1"]]"#), "the allowed call wrote: {counted_after}");
     });
 }
 

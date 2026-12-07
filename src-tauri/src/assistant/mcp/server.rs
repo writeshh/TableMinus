@@ -315,7 +315,9 @@ impl Tools {
     /// Read-only tokens may only run read-only SQL. A query waits for the user's Allow when approval is on and it
     /// may write, or when the connection's safe mode level asks for it (Alert 1 and Safe 1 ask even for reads; Safe
     /// levels want the password with the Allow).
-    /// A read-only token's query also runs where the database refuses writes, which catches a function that writes.
+    /// SQL that the parse calls read-only runs where the database refuses writes, which catches a function that
+    /// writes: always for a read-only token, which is then refused; for another token whenever a write would have
+    /// been asked about, which is then asked about like any write (as in the editor).
     async fn run_query(&self, token: &Token, args: &Args) -> Done {
         let name = need(args.connection.as_ref(), "connection")?;
         let sql = need(args.sql.as_ref(), "sql")?.to_string();
@@ -324,42 +326,69 @@ impl Tools {
         if !read_only && token.read_only {
             return Err(Refusal("this token is read-only, and the SQL isn't provably read-only".into()));
         }
-        let approval = super::lock(&self.0.config).approval && !read_only;
-        if approval || level.asks(read_only) {
-            let safe = (level.asks(read_only) && level.wants_password()).then_some(super::SafeCheck(password));
+        let approval = super::lock(&self.0.config).approval;
+        let denied = || Refusal("the user denied the query in TableMinus (or didn't answer in time)".into());
+        let asked = (approval && !read_only) || level.asks(read_only);
+        if asked {
+            let safe = (level.asks(read_only) && level.wants_password()).then(|| super::SafeCheck(password.clone()));
             // The lock on open connections isn't held while waiting, so the app stays usable.
             if !self.0.approve(token, name, &sql, safe).await {
-                return Err(Refusal("the user denied the query in TableMinus (or didn't answer in time)".into()));
+                return Err(denied());
             }
         }
-        let limit = match self.0.prefs.max_rows.load(Ordering::Relaxed) {
-            0 => MAX_ROWS,
-            n => usize::try_from(n).unwrap_or(MAX_ROWS).min(MAX_ROWS),
+        let bounded = token.read_only || (!asked && read_only && (approval || level.asks(false)));
+        let result = match self.query(name, &sql, bounded).await? {
+            Err(e) if bounded && !token.read_only && crate::sql::db::Conn::refused_as_read_only(&e) => {
+                let safe = (level.asks(false) && level.wants_password()).then_some(super::SafeCheck(password));
+                if !self.0.approve(token, name, &sql, safe).await {
+                    return Err(denied());
+                }
+                self.query(name, &sql, false).await??
+            }
+            r => r?,
         };
-        let mut live = self.0.open.get(name).await?;
-        let (start, end) = live.conn.read_only_bounds();
-        if token.read_only {
-            let r = live.conn.query(start).await;
-            live.check(r)?;
-        }
-        let timeout = crate::query_limit(&self.0.prefs);
-        // The time limit covers only the query, so the end below still runs after a stopped one.
-        let r = crate::with_limit(&mut live, timeout, move |c| {
-            Box::pin(async move { c.query_limited(&sql, Some(limit)).await })
-        })
-        .await;
-        if token.read_only {
-            let ended = live.conn.query(end).await;
-            if r.is_ok() {
-                live.check(ended)?;
-            }
-        }
-        let result = live.check(r)?;
         let outcome = if result.columns.is_empty() {
             format!("{} rows affected", result.affected)
         } else {
             format!("{} rows{}", result.rows.len(), if result.truncated { " (capped)" } else { "" })
         };
         Ok((json(&result)?, outcome))
+    }
+
+    /// Runs `sql` with the row limit and the query timeout, inside the database's read-only bounds when `bounded`.
+    /// The inner error is the query's own, so the caller can tell a refused write from other failures.
+    async fn query(
+        &self,
+        name: &str,
+        sql: &str,
+        bounded: bool,
+    ) -> std::result::Result<Result<crate::sql::db::QueryResult>, Refusal> {
+        let limit = match self.0.prefs.max_rows.load(Ordering::Relaxed) {
+            0 => MAX_ROWS,
+            n => usize::try_from(n).unwrap_or(MAX_ROWS).min(MAX_ROWS),
+        };
+        let mut live = self.0.open.get(name).await?;
+        let (start, end) = live.conn.read_only_bounds();
+        if bounded {
+            let r = live.conn.query(start).await;
+            live.check(r)?;
+        }
+        let timeout = crate::query_limit(&self.0.prefs);
+        let sql = sql.to_string();
+        // The time limit covers only the query, so the end below still runs after a stopped one.
+        let r = crate::with_limit(&mut live, timeout, move |c| {
+            Box::pin(async move { c.query_limited(&sql, Some(limit)).await })
+        })
+        .await;
+        if bounded {
+            let ended = live.conn.query(end).await;
+            if r.is_ok() {
+                live.check(ended)?;
+            }
+        }
+        Ok(match r {
+            Err(e) if bounded && crate::sql::db::Conn::refused_as_read_only(&e) => Err(e),
+            r => live.check(r),
+        })
     }
 }

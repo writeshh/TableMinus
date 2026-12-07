@@ -11,6 +11,8 @@ version in `src-tauri/tauri.conf.json`.
 - Security: importing connections now shows each connection's startup SQL too, beside its startup shell command,
   and asks whether to keep or drop them. Startup SQL runs outside safe mode on each connect, so a shared file could
   write to the database, or on DuckDB to a file on your Mac.
+- Security: an AI agent's query through the MCP server that looks like a read but calls a function that writes
+  (`SELECT purge_audit()`) now waits for your Allow, as a write does. Before, a read-write token ran it unasked.
 
 ## 1.2.0
 

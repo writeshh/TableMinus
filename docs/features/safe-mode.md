@@ -27,7 +27,7 @@ The connection's lock is released before the check, because Touch ID waits for t
 
 ## Where it applies
 
-The editor's `run_query`, grid saves (`sql/rows.rs`), DDL previews run through `run_ddl`, imports (`transfer/jobs.rs`), restore (`transfer/backup.rs`, always confirmed), user management (`sql/users.rs`), plugins' `query` permission (`app/plugins.rs`, read-only only), custom scripts (through `run_query`), metrics widgets (writes only from their own Run button, never on auto-refresh), the AI assistant (read-only only, at most 50 rows, after approval), and the MCP server (`assistant/mcp.rs`: approval for unsafe queries, read-only tokens never write and also run inside read-only bounds). The non-SQL engines check in their own command modules.
+The editor's `run_query`, grid saves (`sql/rows.rs`), DDL previews run through `run_ddl`, imports (`transfer/jobs.rs`), restore (`transfer/backup.rs`, always confirmed), user management (`sql/users.rs`), plugins' `query` permission (`app/plugins.rs`, read-only only), custom scripts (through `run_query`), metrics widgets (writes only from their own Run button, never on auto-refresh), the AI assistant (read-only only, at most 50 rows, after approval), and the MCP server (`assistant/mcp.rs`: approval for unsafe queries, read-only tokens never write, and read-only SQL runs inside read-only bounds as in the editor). The non-SQL engines check in their own command modules.
 
 ## Batch grants
 
