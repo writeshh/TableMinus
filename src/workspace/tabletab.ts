@@ -1,7 +1,7 @@
 // Table tabs: browsing a table's rows a page at a time, with filters, sorting, foreign keys to follow, and the
 // column and paging menus; the structure view is structure.ts. main.ts keeps the tab strip.
 
-import { $, el } from "../dom";
+import { $, connName, el } from "../dom";
 import { lastPage, nextSort, pageLabel, totalLabel } from "./table-text";
 import {
   call, current, loadColumns, note, okToDiscard, pendingCount, S, sessionKey, type Tab, type TableTab,
@@ -13,9 +13,14 @@ import { MAX_PAGE, clamp, setSetting, settings } from "../shell/settings";
 import { arrange, layoutCss, loadLayout, moveColumn, saveLayout } from "./columns";
 import { dropDraft, showSql, showStructure } from "../database/structure";
 import * as grid from "../grid/grid-edit";
-import { menuClose, openPopover, type MenuItem } from "../shell/dialogs";
+import { confirmDialog, menuClose, openPopover, type MenuItem } from "../shell/dialogs";
 import { paintSelection, render, selectedRows, type ForeignKey } from "../grid/gridview";
 import { redraw } from "./workspaces";
+import { guarded } from "../shell/safety";
+
+/** Reads a page. A raw SQL filter can call a function that writes, so safe mode may ask first (lib.rs::browse). */
+const browsePage = <T>(name: string, request: Record<string, unknown>) =>
+  guarded(name, (a) => call<T>("browse", { name, request, ...a }), () => confirmDialog(`Run the raw SQL filter on “${connName(name)}”? It may change data.`, "Run filter"));
 
 /** What table tabs need of main.ts. */
 type Host = {
@@ -138,7 +143,8 @@ export async function loadTable(tab: TableTab) {
         ...browseRequest(tab), limit: settings.pageSize, offset: tab.offset, count: tab.total === undefined,
         estimate_over: settings.estimateOver || null, identity: true, wkt: settings.geometryWkt,
       };
-      const page = await call<{ columns: string[]; rows: (string | null)[][]; total: number | null; estimated: boolean; ids?: string[] }>("browse", { name, request });
+      type Page = { columns: string[]; rows: (string | null)[][]; total: number | null; estimated: boolean; ids?: string[] };
+      const page = await browsePage<Page>(name, request);
       tab.result = arrange({ columns: page.columns, rows: page.rows, affected: 0 }, tab.layout.order);
       tab.ids = page.ids;
       if (page.total !== null) (tab.total = page.total), (tab.estimated = page.estimated);
@@ -357,7 +363,7 @@ function showPagingMenu() {
     count.disabled = true;
     total.textContent = "Counting…";
     try {
-      const page = await call<{ total: number | null }>("browse", { name: sessionKey(), request: { ...browseRequest(t), limit: 0, offset: 0, count: true } });
+      const page = await browsePage<{ total: number | null }>(sessionKey(), { ...browseRequest(t), limit: 0, offset: 0, count: true });
       if (page.total !== null) (t.total = page.total), (t.estimated = false);
       if (t.id === S.currentId) host.renderMain();
     } catch (e) {

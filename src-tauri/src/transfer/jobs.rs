@@ -163,12 +163,14 @@ pub async fn start_export(
     unlock: Option<Unlock>,
 ) -> Result<u64> {
     let kind = open.get(&name).await?.saved.kind;
-    let queries: Vec<&str> = export
+    // What safe mode judges: editor queries, and raw filter conditions, which can call functions too.
+    let queries: Vec<String> = export
         .items
         .iter()
-        .filter_map(|i| match &i.source {
-            export::Source::Query { sql, .. } => Some(sql.as_str()),
-            export::Source::Table(_) | export::Source::Rows { .. } => None,
+        .flat_map(|i| match &i.source {
+            export::Source::Query { sql, .. } => vec![sql.clone()],
+            export::Source::Rows { request, .. } => request.raw_conditions().map(readonly::raw_filter_sql).collect(),
+            export::Source::Table(_) => vec![],
         })
         .collect();
     let reads = (!queries.is_empty()).then(|| queries.iter().all(|sql| readonly::is_read_only(kind, sql)));

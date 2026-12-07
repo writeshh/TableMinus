@@ -136,6 +136,13 @@ fn like_pattern(d: Dialect, value: &str, prefix: bool, suffix: bool) -> String {
     format!("{}{escaped}{}", if prefix { "%" } else { "" }, if suffix { "%" } else { "" })
 }
 
+impl Browse {
+    /// The raw SQL conditions among the filters, which safe mode judges.
+    pub fn raw_conditions(&self) -> impl Iterator<Item = &str> {
+        self.filters.iter().filter(|f| f.op == Op::Raw).map(|f| f.value.as_str())
+    }
+}
+
 impl Conn {
     /// The column as text, for pattern matching and for conditions applied to every column.
     fn text_expr(&self, column: &str) -> String {
@@ -226,8 +233,13 @@ impl Conn {
             if f.value.trim().is_empty() {
                 return Err(Error::Invalid("a raw SQL filter needs a condition"));
             }
-            // Runs inside a single prepared SELECT, so it can't add statements; it can call functions, the same as
-            // anything typed in the SQL editor.
+            // Runs inside a single prepared SELECT, so it can't add statements, except on SQL Server, which runs the
+            // SELECT as a batch. It can call functions; the browse command puts it through safe mode for that.
+            if self.dialect() == Dialect::Mssql
+                && !crate::safety::readonly::one_condition(crate::sql::db::Engine::Mssql, &f.value)
+            {
+                return Err(Error::Invalid("a raw SQL filter must be one condition, which SQL Server can read"));
+            }
             return Ok(format!("({})", f.value));
         }
         if let Some(c) = &f.column {

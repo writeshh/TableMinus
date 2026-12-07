@@ -40,6 +40,9 @@ version in `src-tauri/tauri.conf.json`.
 - Security: the MCP bridge's token file is removed when the MCP server stops or TableMinus quits, and each start
   makes a new token. Before, the bridge could send the token to another program that took the port while the app
   was closed.
+- Security: a raw SQL filter on a table now goes through safe mode, as a query in the editor does, because it can call
+  a function that writes. On SQL Server, a raw filter must be one condition: before, it could add statements of its
+  own, such as a DELETE.
 
 ## 1.2.0
 

@@ -96,6 +96,17 @@ fn parse(engine: Engine, sql: &str) -> Option<Vec<Statement>> {
     Parser::parse_sql(dialect, sql).ok()
 }
 
+/// The SQL that safe mode judges for a raw filter condition: the condition in a SELECT of its own.
+pub fn raw_filter_sql(condition: &str) -> String {
+    format!("select 1 where ({condition})")
+}
+
+/// Whether a raw filter condition is one condition and nothing more, as SQL Server reads it: it sends the browse
+/// SELECT as a batch, where `1=1) DELETE FROM t; SELECT 1 WHERE (1=1` would add statements of its own.
+pub fn one_condition(engine: Engine, condition: &str) -> bool {
+    parse(engine, &raw_filter_sql(condition)).is_some_and(|s| matches!(s.as_slice(), [Statement::Query(_)]))
+}
+
 /// An UPDATE or DELETE without a WHERE: it changes every row of `table`.
 #[derive(Debug, PartialEq, Eq)]
 pub struct EveryRow {
@@ -193,6 +204,14 @@ mod tests {
             "a write inside a query counts"
         );
         assert_eq!(every_row(Mysql, "update t set a = 1 limit 5"), all("UPDATE", "t"), "a LIMIT picks any rows");
+    }
+
+    #[test]
+    fn one_condition_should_refuse_a_filter_that_adds_statements() {
+        assert!(super::one_condition(Mssql, "age > 30 and name like 'a%'"));
+        assert!(!super::one_condition(Mssql, "1=1) DELETE FROM t; SELECT 1 WHERE (1=1"));
+        assert!(!super::one_condition(Mssql, "1=1) delete from t select 1 where (1=1"), "no semicolon needed");
+        assert!(!super::one_condition(Mssql, "not ( valid"));
     }
 
     #[test]

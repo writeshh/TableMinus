@@ -750,18 +750,50 @@ async fn schema(open: State<'_, Open>, name: String) -> Result<Vec<(String, Stri
     live.check(r)
 }
 
-/// One page of a table, filtered and sorted; see [`browse::Browse`].
+/// One page of a table, filtered and sorted; see [`browse::Browse`]. A raw SQL filter goes through safe mode as a
+/// query would (see [`run_query`]): it can call a function that writes.
 #[tauri::command]
 async fn browse(
     open: State<'_, Open>,
     prefs: State<'_, Prefs>,
     name: String,
     request: browse::Browse,
+    confirmed: Option<bool>,
+    unlock: Option<safety::Unlock>,
 ) -> Result<browse::Page> {
+    let confirmed = confirmed.unwrap_or(false);
+    let raw: Vec<String> = request.raw_conditions().map(readonly::raw_filter_sql).collect();
+    let mut bounded = false;
+    if !raw.is_empty() {
+        let mut read_only = false;
+        let reads = |kind| {
+            read_only = raw.iter().all(|sql| readonly::is_read_only(kind, sql));
+            read_only
+        };
+        let level = guard(&open, &name, reads, confirmed, unlock.as_ref()).await?;
+        bounded = read_only && level.asks(false) && !confirmed && unlock.is_none();
+    }
     let mut live = open.get(&name).await?;
+    let (start, end) = live.conn.read_only_bounds();
+    if bounded {
+        let r = live.conn.query(start).await;
+        live.check(r)?;
+    }
     let r =
         with_limit(&mut live, query_limit(&prefs), move |c| Box::pin(async move { c.browse(&request).await })).await;
-    live.check(r)
+    if bounded {
+        let ended = live.conn.query(end).await;
+        if r.is_ok() {
+            live.check(ended)?;
+        }
+    }
+    match r {
+        Err(e) if bounded && db::Conn::refused_as_read_only(&e) => {
+            let level = live.saved.safety;
+            Err(if level.wants_password() { Error::PasswordRequired } else { Error::ConfirmRequired })
+        }
+        r => live.check(r),
+    }
 }
 
 /// A table's full structure for the structure view; see [`structure::Structure`].
