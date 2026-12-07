@@ -13,9 +13,15 @@ use std::any::Any;
 pub struct DuckDb(duckdb::Connection);
 
 impl DuckDb {
-    /// Opens (creating when missing) the database file at `path`, or an in-memory one for `:memory:`.
-    pub fn open(path: &str) -> Result<DuckDb> {
-        blocking(|| Ok(DuckDb(duckdb::Connection::open(path)?)))
+    /// Opens (creating when missing) the database file at `path`, or an in-memory one for `:memory:`. Without
+    /// `file_access`, SQL can't read or write other files or URLs (`read_text`, `FROM 'x.csv'`, `COPY`, `ATTACH`,
+    /// extensions), so a query that only reads can't read `~/.ssh` either. `DuckDB` can't turn that back on for an
+    /// open database.
+    pub fn open(path: &str, file_access: bool) -> Result<DuckDb> {
+        blocking(|| {
+            let config = duckdb::Config::default().enable_external_access(file_access)?;
+            Ok(DuckDb(duckdb::Connection::open_with_flags(path, config)?))
+        })
     }
 }
 
@@ -275,6 +281,37 @@ mod tests {
         comment on table pets is 'the pets'; comment on column pets.age is 'years'; \
         insert into owners values (1, 'ann'), (2, 'bob'); \
         insert into pets values (1, 1, 3, ['a','b'], '2024-01-02 03:04:05.123', 'ab'::blob), (2, 2, 1, null, null, null)";
+
+    #[test]
+    fn file_access_should_be_off_unless_the_connection_allows_it() {
+        tauri::async_runtime::block_on(async {
+            let dir = std::env::temp_dir().join(format!("tableminus-{}-duck-files", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let secret = dir.join("secret.csv");
+            std::fs::write(&secret, "a\nhidden\n").unwrap();
+            let path = secret.display().to_string();
+            let reads = [format!("select content from read_text('{path}')"), format!("select * from '{path}'")];
+            // The database's own file still opens, and its writes still work.
+            let db = dir.join("app.duckdb").display().to_string();
+            let mut c =
+                Conn::open(Engine::Duckdb, &db, None, &Tls::default(), &Options::default(), None).await.unwrap();
+            c.query("create table t (a int); insert into t values (1)").await.unwrap();
+            for sql in &reads {
+                assert!(crate::safety::readonly::is_read_only(Engine::Duckdb, sql), "the parse can't tell: {sql}");
+                let err = c.query(sql).await.unwrap_err().to_string();
+                assert!(err.contains("disabled"), "{sql}: {err}");
+            }
+            let copy = format!("copy (select 1) to '{}'", dir.join("out.csv").display());
+            assert!(c.query(&copy).await.is_err(), "nor writes files");
+            let options = Options { file_access: true, ..Options::default() };
+            let mut c = Conn::open(Engine::Duckdb, ":memory:", None, &Tls::default(), &options, None).await.unwrap();
+            for sql in &reads {
+                let rows = c.query(sql).await.unwrap().rows;
+                assert!(format!("{rows:?}").contains("hidden"), "{sql}: {rows:?}");
+            }
+            let _ = std::fs::remove_dir_all(&dir); // a leftover temp folder does no harm
+        });
+    }
 
     #[test]
     fn query_results_should_give_rows_for_selects_and_counts_for_commands() {

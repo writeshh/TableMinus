@@ -34,6 +34,9 @@ Postgres-compatible servers need none of that: they're a `flavor` on a Postgres 
 
 - **ClickHouse** over HTTP, not the native protocol; one `session_id` per connection so `SET` and temporary tables persist. The grid is read-only (no row identity).
 - **DuckDB:** a table without a primary key can't be edited, because DuckDB's rowid moves.
+- **DuckDB file access** (`enable_external_access`) is off unless the connection's File access option is on. Without
+  it, SQL that the parse calls read-only could read any file (`read_text('~/.ssh/id_ed25519')`, `FROM 'x.csv'`), and
+  safe mode, MCP read-only tokens and plugins can't stop that. DuckDB can't turn it back on for an open database.
 - **Oracle:** the `oracle` crate with Instant Client after `oracle-rs` failed. No autocommit on the wire: each statement commits unless the app opened a transaction. Schemas with their own objects act as "databases". PL/SQL blocks end at a `/` line.
 - **BigQuery:** REST jobs, datasets as databases. Bound values are STRING parameters, cast in the SQL to their column's type (`bigquery::from_text`); a table's columns, keys and descriptions come from `tables.get`, since the emulator's INFORMATION_SCHEMA lacks most views. Transactions are queued and sent as one script.
 - **SQL Server:** comments are `MS_Description` extended properties; a default is a named constraint, dropped by looking its name up before it changes or its column goes; triggers are AFTER triggers (`inserted`, `deleted`); routines save as `CREATE OR ALTER`.

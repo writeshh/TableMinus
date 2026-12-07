@@ -73,6 +73,9 @@ pub struct Options {
     pub sni: String,
     /// MySQL: allow the cleartext password plugin (PAM/LDAP accounts). Sends the password as is: use with TLS.
     pub cleartext_auth: bool,
+    /// `DuckDB`: let SQL read and write files and URLs other than the database. Off by default, because any SQL on
+    /// the connection gets it, the AI agents' and plugins' read-only SQL included.
+    pub file_access: bool,
 }
 
 impl Options {
@@ -234,7 +237,7 @@ impl Conn {
                     Box::new(Mysql::open(url, password, tls, options, tunnel_port).await?)
                 }
                 Engine::Sqlite => Box::new(Sqlite::open(url, password)?),
-                Engine::Duckdb => Box::new(DuckDb::open(url)?),
+                Engine::Duckdb => Box::new(DuckDb::open(url, options.file_access)?),
                 Engine::Clickhouse => Box::new(ClickHouse::open(url, password, tls, options, tunnel_port).await?),
                 Engine::Libsql => Box::new(Libsql::open(url, password, tls, options, tunnel_port).await?),
                 Engine::Oracle => Box::new(Oracle::open(url, password, tls, options, tunnel_port).await?),

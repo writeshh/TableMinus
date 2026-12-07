@@ -9,11 +9,11 @@ export type Tls = { mode: string; ca: string; cert: string; key: string };
 export type Options = {
   startup_sql: string; startup_script: string;
   direct_tls: boolean; no_channel_binding: boolean; system_schemas: boolean;
-  socket: string; sni: string; cleartext_auth: boolean;
+  socket: string; sni: string; cleartext_auth: boolean; file_access: boolean;
 };
 export const OPTIONS_DEFAULT: Options = {
   startup_sql: "", startup_script: "", direct_tls: false, no_channel_binding: false, system_schemas: false,
-  socket: "", sni: "", cleartext_auth: false,
+  socket: "", sni: "", cleartext_auth: false, file_access: false,
 };
 export type Saved = {
   name: string; kind: string; url: string; tag: string; safety: Safety; ssh?: Ssh; tls?: Tls; options?: Options;
