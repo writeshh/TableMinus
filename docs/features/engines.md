@@ -42,4 +42,5 @@ Postgres-compatible servers need none of that: they're a `flavor` on a Postgres 
 - **SQL Server:** comments are `MS_Description` extended properties; a default is a named constraint, dropped by looking its name up before it changes or its column goes; triggers are AFTER triggers (`inserted`, `deleted`); routines save as `CREATE OR ALTER`.
 - **Cassandra** rows go through `SELECT JSON` and `fromJson()`, so nothing decodes CQL types.
 - **MongoDB** shell scripts run in QuickJS that only records operations; a script can't use one operation's result in the next.
+- **MongoDB import** (`nosql/mongo/import.rs`) reads a JSON array, one document per line, or CSV. JSON is Extended JSON. A CSV field becomes a number or a boolean only when the text is exactly how that value is written (`007` stays text), an `_id` of 24 hex digits becomes an ObjectId, and an empty field is left out. Dates stay text. Duplicates are by `_id`, and there is no transaction: documents written before an error stay.
 - **D1** transactions are queued and sent as one batch.

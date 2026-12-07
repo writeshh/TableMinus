@@ -16,7 +16,7 @@ const MAX_RECORD: usize = 64 * 1024 * 1024;
 /// Fields per record; MySQL's column limit.
 const MAX_FIELDS: usize = 4096;
 /// JSON files are parsed whole, so they are capped.
-const MAX_JSON: u64 = 100 * 1024 * 1024;
+pub(crate) const MAX_JSON: u64 = 100 * 1024 * 1024;
 /// Rows per INSERT at most; fewer for wide tables, to stay under SQLite's 32,766 bound parameters.
 const BATCH_ROWS: usize = 500;
 
@@ -75,16 +75,16 @@ pub struct Preview {
 }
 
 /// Reads CSV records from a file as it goes. Quoted fields may hold delimiters, doubled quotes and line breaks.
-struct CsvReader {
+pub(crate) struct CsvReader {
     r: BufReader<File>,
     f: CsvFormat,
     line: String,
     /// Bytes read so far, for progress.
-    read: u64,
+    pub(crate) read: u64,
 }
 
 impl CsvReader {
-    fn open(path: &Path, f: CsvFormat) -> Result<CsvReader> {
+    pub(crate) fn open(path: &Path, f: CsvFormat) -> Result<CsvReader> {
         if f.delimiter == f.quote || ['\r', '\n'].contains(&f.delimiter) || ['\r', '\n'].contains(&f.quote) {
             return Err(Error::Invalid("the delimiter and quote must differ and can't be line breaks"));
         }
@@ -92,7 +92,7 @@ impl CsvReader {
     }
 
     /// The next record, skipping blank lines; None at the end of the file.
-    fn record(&mut self) -> Result<Option<Vec<String>>> {
+    pub(crate) fn record(&mut self) -> Result<Option<Vec<String>>> {
         let (delim, quote) = (self.f.delimiter, self.f.quote);
         let mut fields = Vec::new();
         let mut field = String::new();
@@ -151,7 +151,7 @@ impl CsvReader {
     }
 }
 
-fn open(path: &Path) -> Result<File> {
+pub(crate) fn open(path: &Path) -> Result<File> {
     File::open(path).map_err(|source| Error::File { path: path.display().to_string(), source })
 }
 

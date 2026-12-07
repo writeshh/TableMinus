@@ -484,7 +484,7 @@ $("tools-button").onclick = () => {
   const items: MenuItem[] = toolsMenu(S.active, S.info?.database);
   if (managesUsers(S.active)) items.push(["Users…", showUsers]); // needs the workspace's connection, so not on launcher rows
   if (canExport()) items.push(...(items.length ? ["-" as const] : []), ["Export…", () => exportTables()]);
-  if (!ownView()) items.push(["Import…", () => importAny(transferCtx())]);
+  if (canImport()) items.push(["Import…", () => importAny(transferCtx())]);
   if (!ownView()) items.push("-", ["Metrics Board", () => openBoard(boardCtx())], ["Run Custom Script…", showScript]); // they run SQL
   contextMenu(new MouseEvent("click", { clientX: r.left, clientY: r.bottom + 4 }), items);
 };
@@ -647,6 +647,7 @@ onNewSshHost((h) => confirmDialog(
 const docHost = {
   conn: hostConn, call, confirm: confirmDialog, menu: contextMenu,
   exportCollections: (collections: string[]) => exportTables(collections),
+  importInto: (collection: string) => importAny(transferCtx(), collection),
   collections: () => S.tables,
   reload: reloadItems,
   limit: () => settings.sqlLimit || 50_000,
@@ -740,6 +741,7 @@ function transferCtx(): TransferCtx {
     revealExports: () => settings.revealExport,
     documents: isMongo(),
     imported: async (table) => {
+      if (isMongo()) return void reloadItems().catch(() => {}); // the collection list; the import itself is done
       // A new table appears in the sidebar; an open tab of the table shows the new rows.
       try {
         S.tables = (await call<Info>("connect", { name: sessionKey() })).tables;
@@ -764,6 +766,8 @@ function transferMenu(table: string): MenuItem[] {
 
 /** SQL connections, and MongoDB's collections (nosql/mongo/export.rs); the other document engines can't export yet. */
 const canExport = () => !!S.active && (!ownView() || isMongo());
+/** Import goes to the same engines (nosql/mongo/import.rs for MongoDB). */
+const canImport = canExport;
 
 /** File › Export…: the export window with every table of the database to tick, the open table ticked. */
 function exportTables(tables?: string[]) {
@@ -838,7 +842,7 @@ addCommands([
     run: () => closeOtherTabs(S.currentId) },
   { id: "rename-tab", label: "Rename Tab…", menu: "File", when: inWorkspace, run: () => renameTab(S.currentId) },
   { id: "export", label: "Export…", menu: "File", keys: ["Mod+Shift+KeyE"], sep: true, when: () => inWorkspace() && canExport(), run: () => exportTables() },
-  { id: "import", label: "Import…", menu: "File", when: () => inWorkspace() && !!S.active && !ownView(), run: () => importAny(transferCtx()) },
+  { id: "import", label: "Import…", menu: "File", when: () => inWorkspace() && canImport(), run: () => importAny(transferCtx()) },
   { id: "sql-viewer", label: "New SQL Viewer", menu: "File", sep: true, run: () => openViewer(confirmDialog) },
   { id: "find-local", label: "Find Local Databases…", menu: "File", run: () => (newWorkspace(), findLocal()) },
   { id: "import-url", label: "Import Connection from URL…", menu: "File", run: () => (newWorkspace(), importFromUrl()) },

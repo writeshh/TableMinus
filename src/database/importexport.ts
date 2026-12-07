@@ -274,14 +274,16 @@ export function exportDialog(ctx: Ctx, source: ExportSource) {
 
 const EXTENSIONS = { csv: ["csv", "tsv", "txt"], json: ["json"], sql: ["sql"] };
 
-/** Asks for a CSV, JSON or SQL file, then shows its import wizard (File › Import…). */
-export async function importAny(ctx: Ctx) {
-  const all = [...EXTENSIONS.csv, ...EXTENSIONS.json, ...EXTENSIONS.sql];
-  const path = await openDialog({ title: "Import", filters: [{ name: "CSV, JSON or SQL", extensions: all }] });
+/** Asks for a CSV, JSON or SQL file (no SQL for MongoDB), then shows its import wizard (File › Import…). `table`
+ *  preselects the target. */
+export async function importAny(ctx: Ctx, table: string | null = null) {
+  const all = [...EXTENSIONS.csv, ...EXTENSIONS.json, ...(ctx.documents ? [] : EXTENSIONS.sql)];
+  const name = ctx.documents ? "CSV or JSON" : "CSV, JSON or SQL";
+  const path = await openDialog({ title: "Import", filters: [{ name, extensions: all }] });
   if (typeof path !== "string") return;
   const ext = path.split(".").pop()?.toLowerCase() ?? "";
-  if (EXTENSIONS.sql.includes(ext)) return sqlWizard(ctx, path);
-  importWizard(ctx, EXTENSIONS.json.includes(ext) ? "json" : "csv", path, null);
+  if (EXTENSIONS.sql.includes(ext) && !ctx.documents) return sqlWizard(ctx, path);
+  importWizard(ctx, EXTENSIONS.json.includes(ext) ? "json" : "csv", path, table);
 }
 
 /** Asks for a file, then shows the import wizard for it. `table` preselects the target. */
@@ -318,9 +320,11 @@ async function sqlWizard(ctx: Ctx, path: string) {
 
 const NEW_TABLE = "\u0000new";
 
-/** The CSV or JSON wizard: file options, a preview, where each field goes, and what to do with duplicates. */
+/** The CSV or JSON wizard: file options, a preview, where each field goes, and what to do with duplicates.
+ *  MongoDB (`ctx.documents`) names each field in the documents instead, and finds duplicates by `_id`. */
 function importWizard(ctx: Ctx, kind: "csv" | "json", path: string, table: string | null) {
   const d = modal(`Import ${baseName(path)}`, "wide");
+  const docs = !!ctx.documents;
   const header = check("First row has field names", true);
   const delimiter = el("select", {}, ...[[",", "Comma"], [";", "Semicolon"], ["\t", "Tab"], ["|", "Pipe"]].map(([v, t]) => option(v, t, v === (path.endsWith(".tsv") ? "\t" : ","))));
   const quote = el("select", {}, option('"', 'Double quote "'), option("'", "Single quote '"));
@@ -328,10 +332,14 @@ function importWizard(ctx: Ctx, kind: "csv" | "json", path: string, table: strin
   const csvOpts = el("div", { className: "row-opts" }, header.label, labelled("Delimiter", delimiter), labelled("Quote", quote), emptyNull.label);
   csvOpts.hidden = kind !== "csv";
 
-  const target = el("select", {}, ...ctx.tables.map((t) => option(t, t, t === table)), option(NEW_TABLE, "New table…", !table));
-  const newName = el("input", { placeholder: "New table name", spellcheck: false, value: baseName(path).replace(/\.\w+$/, "") });
+  const noun = docs ? "collection" : "table";
+  const target = el("select", {}, ...ctx.tables.map((t) => option(t, t, t === table)), option(NEW_TABLE, `New ${noun}…`, !table));
+  const newName = el("input", { placeholder: `New ${noun} name`, spellcheck: false, value: baseName(path).replace(/\.\w+$/, "") });
   const match = el("select", {}, option("name-ci", "By name, ignoring case"), option("name", "By name"), option("order", "By order"));
-  const conflict = el("select", {}, option("stop", "Stop and undo the whole import"), option("skip", "Keep the existing row"), option("update", "Update the existing row"));
+  const conflict = docs
+    ? el("select", { title: "A duplicate has the _id of a document already in the collection" },
+      option("stop", "Stop (documents before it stay)"), option("skip", "Keep the existing document"), option("update", "Replace the existing document"))
+    : el("select", {}, option("stop", "Stop and undo the whole import"), option("skip", "Keep the existing row"), option("update", "Update the existing row"));
   const mapping = el("div", { className: "mapping" });
   const grid = el("div", { className: "preview-grid" });
   const status = el("p", { className: "status" });
@@ -340,7 +348,7 @@ function importWizard(ctx: Ctx, kind: "csv" | "json", path: string, table: strin
   cancel.onclick = () => d.close();
   d.append(
     csvOpts,
-    el("div", { className: "row-opts" }, labelled("Into", target), newName, labelled("Match", match)),
+    el("div", { className: "row-opts" }, labelled("Into", target), newName, ...(docs ? [] : [labelled("Match", match)])),
     labelled("Duplicates", conflict),
     el("div", { className: "wizard" }, mapping, grid),
     status,
@@ -355,7 +363,7 @@ function importWizard(ctx: Ctx, kind: "csv" | "json", path: string, table: strin
     status.textContent = "Reading…";
     status.className = "status busy";
     try {
-      preview = await invoke<Preview>("preview_import", { path, format: format() });
+      preview = await invoke<Preview>(docs ? "preview_mongo_import" : "preview_import", { path, format: format() });
       const n = preview.rows.length;
       status.textContent = n === 100 ? "The first 100 rows" : `${fmt(n)} row${n === 1 ? "" : "s"}`;
       status.className = "status";
@@ -376,12 +384,21 @@ function importWizard(ctx: Ctx, kind: "csv" | "json", path: string, table: strin
     await remap();
   }
 
-  /** One row per field: where it goes. A new table takes field names as column names. */
+  /** One row per field: where it goes. A new table, and every collection, takes field names as they are. */
   async function remap() {
     const creating = target.value === NEW_TABLE;
     newName.hidden = !creating;
     match.disabled = creating;
-    conflict.disabled = creating;
+    conflict.disabled = creating && !docs; // a new collection can still hold duplicates from the file itself
+    if (docs) {
+      pickers = preview.fields.map((f) => el("input", { value: f, spellcheck: false, placeholder: "skip" }));
+      mapping.replaceChildren(
+        el("div", { className: "map-head" }, el("span", { textContent: "Field" }), el("span", { textContent: "Name in the document" })),
+        ...preview.fields.map((f, i) => el("div", { className: "map-row" }, el("span", { className: "label", textContent: f, title: f }), pickers[i])),
+      );
+      go.disabled = !preview.fields.length;
+      return;
+    }
     let columns: string[] = [];
     if (!creating) {
       try {
@@ -409,10 +426,14 @@ function importWizard(ctx: Ctx, kind: "csv" | "json", path: string, table: strin
   go.onclick = () => {
     const creating = target.value === NEW_TABLE;
     const table = creating ? newName.value.trim() : target.value;
-    if (!table) return void ((status.className = "status error"), (status.textContent = "Name the new table."));
+    if (!table) return void ((status.className = "status error"), (status.textContent = `Name the new ${noun}.`));
     const columns = pickers.map((p) => p.value.trim() || null);
-    if (!columns.some((c) => c)) return void ((status.className = "status error"), (status.textContent = "Match at least one field to a column."));
+    if (!columns.some((c) => c)) return void ((status.className = "status error"), (status.textContent = docs ? "Keep at least one field." : "Match at least one field to a column."));
     d.close();
+    if (docs) {
+      const imp = { path, format: format(), collection: table, fields: preview.fields.map((f, i) => [f, columns[i]]), conflict: conflict.value };
+      return void startJob(ctx, `Import ${baseName(path)} into ${table}`, "start_mongo_import", { import: imp }, (r) => !r.error && ctx.imported(table));
+    }
     const imp = { path, format: format(), table, columns, create: creating, conflict: creating ? "stop" : conflict.value };
     startJob(ctx, `Import ${baseName(path)} into ${table}`, "start_import", { import: imp }, (r) => !r.error && ctx.imported(table));
   };

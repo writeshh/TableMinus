@@ -1063,6 +1063,8 @@ pub fn run() -> tauri::Result<()> {
             mongo::mongo_databases,
             mongo::mongo_run,
             mongo::start_mongo_export,
+            mongo::start_mongo_import,
+            mongo::preview_mongo_import,
             crate::connect::ssh::ssh_trust_host,
             mongo::mongo_edit,
             mongo::mongo_connection_info,

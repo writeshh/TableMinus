@@ -41,6 +41,8 @@ export type Host = {
   limit: () => number;
   /** Opens the export window with these collections ticked, for engines that can export. */
   exportCollections?: (collections: string[]) => void;
+  /** Opens the import window for a file into this collection, for engines that can export (and so import). */
+  importInto?: (collection: string) => void;
 };
 
 /** What makes one engine's view. `call` sends a command with the session's name added. */
@@ -48,7 +50,7 @@ export type Engine = {
   kind: string;
   /** The class on #workspace while it shows (mongo, dynamo). */
   css: string;
-  /** Its collections export to JSON and CSV files (MongoDB). */
+  /** Its collections export to and import from JSON and CSV files (MongoDB). */
   exports?: boolean;
   words: { collection: string; doc: string };
   filterHint: string;
@@ -194,6 +196,7 @@ export function docView(engine: Engine, host: Host) {
         ["Open", () => void openCollection(c)],
         ["Copy name", () => void copy(c, c)],
         ...(engine.exports && host.exportCollections ? ["-" as const, ["Export…", () => host.exportCollections!([c])] as MenuItem] : []),
+        ...(engine.exports && host.importInto ? [["Import…", () => host.importInto!(c)] as MenuItem] : []),
         ...(engine.collectionMenu?.(c, script, ask) ?? []),
       ]);
       return li;

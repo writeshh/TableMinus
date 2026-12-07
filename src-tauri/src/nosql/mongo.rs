@@ -3,6 +3,7 @@
 //! ([`shell`]) run as the operations they record, each through safe mode.
 
 pub mod export;
+pub mod import;
 pub mod ops;
 pub mod shell;
 
@@ -256,6 +257,38 @@ pub async fn start_mongo_export(
         s.client.database(&s.db)
     };
     Ok(crate::transfer::jobs::spawn(app, &jobs, move |job| async move { export::run(&db, &export, &job).await }))
+}
+
+/// Starts importing a JSON or CSV file into a collection; see [`import::Import`]. Safe mode applies.
+#[tauri::command]
+#[expect(clippy::too_many_arguments, reason = "a Tauri command's arguments are its states and the request's fields")]
+pub async fn start_mongo_import(
+    app: AppHandle,
+    open: State<'_, crate::Open>,
+    sessions: State<'_, Sessions>,
+    jobs: State<'_, crate::transfer::jobs::Jobs>,
+    name: String,
+    import: import::Import,
+    confirmed: bool,
+    unlock: Option<Unlock>,
+) -> Result<u64> {
+    open.unlocked()?;
+    let db = {
+        let s = sessions.get(&name).await?;
+        safety::check(s.saved.safety, false, confirmed, unlock.as_ref(), s.password.as_ref()).await?;
+        s.client.database(&s.db)
+    };
+    crate::app::console::record(&format!("import {} into {}", import.path.display(), import.collection));
+    Ok(crate::transfer::jobs::spawn(app, &jobs, move |job| async move { import::run(&db, &import, &job).await }))
+}
+
+/// The first documents of a file to import, as the import would read them.
+#[tauri::command]
+pub async fn preview_mongo_import(
+    path: std::path::PathBuf,
+    format: crate::transfer::import::FileFormat,
+) -> Result<crate::transfer::import::Preview> {
+    tauri::async_runtime::spawn_blocking(move || import::preview(&path, &format)).await?
 }
 
 #[tauri::command]

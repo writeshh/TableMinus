@@ -139,7 +139,7 @@ async fn fields(collection: &mongodb::Collection<Document>, job: &Job) -> Result
 
 /// A value as CSV text: strings as they are, IDs as their hex, dates in ISO 8601, numbers and booleans as
 /// written, and anything else (documents, arrays, binary) as relaxed Extended JSON. Null and missing are None.
-fn cell(v: &Bson) -> Option<String> {
+pub(super) fn cell(v: &Bson) -> Option<String> {
     Some(match v {
         Bson::Null | Bson::Undefined => return None,
         Bson::String(s) | Bson::Symbol(s) => s.clone(),
