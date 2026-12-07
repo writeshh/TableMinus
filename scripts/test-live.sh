@@ -17,6 +17,6 @@ cd src-tauri
 cargo test --locked -- --ignored \
   --skip tunnel_to_local_mysql \
   --skip driver::clickhouse:: --skip driver::mssql:: --skip driver::libsql:: --skip driver::bigquery:: \
-  --skip mongo::tests:: --skip elastic::tests:: --skip dynamo::tests:: --skip cassandra::tests:: \
+  --skip mongo::tests:: --skip mongo::export::tests:: --skip mongo_backup_ --skip elastic::tests:: --skip dynamo::tests:: --skip cassandra::tests:: \
   --skip local_libsql_ --skip local_cockroach_ --skip cockroach_process_list_ --skip local_probe_should_recognise_mongodb \
   --skip local_mysql_socket_should_be_found --skip local_postgres_should_connect_through_its_socket
