@@ -1,6 +1,16 @@
 /* Backup, restore and process list windows, and the jobs panel (backup.ts, processes.ts). */
 dialog.tools-window select { min-width: 0; }
 dialog.tools-window .pick > select { flex: 1; }
+/* Sync Database (sync.ts) */
+dialog.sync { width: min(680px, calc(100vw - 32px)); }
+.sync-side { display: grid; gap: 8px; }
+.sync-plan { display: grid; align-content: start; max-height: min(36vh, 300px); overflow: auto; padding: 6px 10px; border: 1px solid var(--line); border-radius: var(--radius-xl); gap: 4px; }
+.sync-plan label.check { min-width: 0; }
+.sync-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sync-plan small { color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.sync-action { min-width: 56px; text-align: right; color: var(--muted); font-size: var(--text-sm); }
+.sync-action:is(.replace, .delete) { color: var(--danger); }
+.sync-action.create { color: var(--ok); }
 dialog.processes { width: min(1100px, calc(100vw - 32px)); }
 .process-list { max-height: min(60vh, 520px); overflow: auto; border: 1px solid var(--line); border-radius: var(--radius-xl); }
 .process-list table { width: 100%; }

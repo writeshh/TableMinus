@@ -10,7 +10,7 @@ import { guarded } from "../shell/safety";
 export type Conn = { name: string; kind: string };
 export type Confirm = (text: string, okLabel: string) => Promise<boolean>;
 type Tools = { dir: string; version: string; mariadb: boolean };
-type Setup = {
+export type Setup = {
   server: string; databases: string[]; database: string | null;
   tools: Tools[]; matched: number | null; problem: string | null;
 };
@@ -19,17 +19,17 @@ type Setup = {
 export { windowDialog as modal } from "../shell/dialogs";
 import { windowDialog as modal } from "../shell/dialogs";
 
-const row = (label: string, ...kids: (Node | string)[]) => el("label", {}, label, ...kids);
-const pick = (input: HTMLInputElement, onPick: () => void) => {
+export const row = (label: string, ...kids: (Node | string)[]) => el("label", {}, label, ...kids);
+export const pick = (input: HTMLInputElement, onPick: () => void) => {
   const b = el("button", { type: "button", textContent: "Choose…" });
   b.onclick = onPick;
   return el("span", { className: "pick" }, input, b);
 };
-const option = (value: string, label = value) => el("option", { value, textContent: label });
+export const option = (value: string, label = value) => el("option", { value, textContent: label });
 const fileName = (path: string) => path.split(/[\\/]/).pop() ?? path;
 
 /** The client-tools picker: every version found, the one matching the server chosen, and Choose… for others. */
-function toolsPicker(setup: Setup) {
+export function toolsPicker(setup: Setup) {
   const select = el("select");
   if (setup.matched === null) select.append(option("", "No matching tools found"));
   setup.tools.forEach((t, i) =>
@@ -49,7 +49,7 @@ function toolsPicker(setup: Setup) {
   return { node: row("Tools", el("span", { className: "pick" }, select, choose)), hint, value: () => select.value || null };
 }
 
-async function loadSetup(c: Conn, setStatus: (t: string, k?: "" | "busy" | "error" | "done") => void) {
+export async function loadSetup(c: Conn, setStatus: (t: string, k?: "" | "busy" | "error" | "done") => void) {
   setStatus(`Connecting to ${c.name}…`, "busy");
   try {
     const s = await invoke<Setup>("backup_setup", { name: c.name });
@@ -204,7 +204,7 @@ function size(n: number) {
   return `${i ? n.toFixed(1) : n} ${units[i]}`;
 }
 
-function addJob(id: number, title: string, file: string, path: string | null = null) {
+export function addJob(id: number, title: string, file: string, path: string | null = null) {
   const panel = jobsPanel();
   const bytes = el("span", { className: "job-bytes" });
   const line = el("div", { className: "job-line" });

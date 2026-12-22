@@ -3,6 +3,8 @@
 //! with its online backup API. Each job
 //! runs on its own thread, reports `backup-progress` events and ends with one `backup-done` event.
 
+pub(crate) mod sync;
+
 use crate::connect::ssh::expand_home;
 use crate::connect::store::Saved;
 use crate::connect::tls::TlsMode;
@@ -1234,7 +1236,7 @@ mod tests {
     use crate::sql::db::Conn;
     use crate::sql::db::Options;
 
-    fn saved(kind: Engine, url: &str) -> Saved {
+    pub(super) fn saved(kind: Engine, url: &str) -> Saved {
         Saved {
             name: "t".into(),
             kind,

@@ -1109,6 +1109,8 @@ pub fn run() -> tauri::Result<()> {
             backup::start_backup,
             backup::start_restore,
             backup::cancel_backup,
+            backup::sync::sync_plan,
+            backup::sync::start_sync,
             processes::processes,
             processes::kill_process,
             processes::close_processes,

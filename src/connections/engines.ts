@@ -97,6 +97,8 @@ export const isFile = (kind: string) => kind === "sqlite" || kind === "duckdb";
 // libSQL and D1 have their own (turso db shell .dump, wrangler d1 export).
 export const dumps = (c: Saved) =>
   !c.flavor && !["duckdb", "mssql", "clickhouse", "oracle", "bigquery", "libsql", "d1", "dynamodb", "elasticsearch", "cassandra"].includes(c.kind);
+/** Engines whose databases can be synced to another server: the same tools, on servers that aren't files. */
+export const syncs = (c: Saved) => dumps(c) && ["postgres", "mysql", "mariadb"].includes(c.kind);
 export const managesUsers = (c: Saved) =>
   !isFile(c.kind) && c.flavor !== "cockroach" && c.flavor !== "redshift" && !["mssql", "clickhouse", "oracle", "bigquery", "libsql", "d1", "mongodb", "dynamodb", "elasticsearch", "cassandra"].includes(c.kind);
 /** Engines with sessions to list and stop. */

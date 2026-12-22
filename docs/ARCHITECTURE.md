@@ -43,7 +43,7 @@ flowchart LR
 | Folder | Holds |
 | --- | --- |
 | `sql/` | `db.rs` (`Conn`), `driver/` (one file per SQL engine), and what the UI does on them: catalog, browse, rows, DDL, structure, objects, diagram, processes, users |
-| `transfer/` | export, import, backup and restore, and the background jobs that run them |
+| `transfer/` | export, import, backup and restore, database sync (`backup/sync.rs`), and the background jobs that run them |
 | `nosql/` | Redis, MongoDB, DynamoDB, Elasticsearch, Cassandra and their sessions |
 | `connect/` | saved connections and the launcher, SSH tunnels, TLS settings, discovery |
 | `safety/` | safe mode (`safety.rs`) and its read-only check (`safety/readonly.rs`) |
@@ -112,7 +112,7 @@ Details: [features/safe-mode.md](features/safe-mode.md).
   | `workspace/` | the workspace on screen (`state.ts`), workspaces and their tabs, table tabs, running SQL, history, favorites, the sidebar, filters, column layout |
   | `grid/` | result grids, editing, cell editors, the virtual body, row detail, staged changes, copying, the results strip |
   | `editor/` | the SQL editor, statement parsing, text transforms, the SQL viewer |
-  | `database/` | structure, objects, the ER diagram, users, processes, backup, import and export, jobs |
+  | `database/` | structure, objects, the ER diagram, users, processes, backup, sync, import and export, jobs |
   | `nosql/` | Redis and the document engines (`docview.ts` with an adapter each) |
   | `metrics/` | metrics boards and charts |
   | `extend/` | plugins and custom scripts (with the worker that runs them) |

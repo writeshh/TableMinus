@@ -3,7 +3,7 @@
 
 import { invoke } from "../ipc";
 import { $, el, icon, setStatus } from "../dom";
-import { avatar, dumps, engine, engineId, hasProcesses, hostOf, type Saved } from "./engines";
+import { avatar, dumps, syncs, engine, engineId, hasProcesses, hostOf, type Saved } from "./engines";
 import * as launcher from "./connections";
 import { COLORS, GROUP_ICONS, tagColor, tagLabel } from "./connections";
 import { settings } from "../shell/settings";
@@ -12,6 +12,7 @@ import { importFromUrl, openEditor, openPicker } from "./connform";
 import { connect } from "../workspace/workspaces";
 import { withVault } from "../shell/vault";
 import { openBackup, openRestore } from "../database/backup";
+import { openSync } from "../database/sync";
 import { openProcesses } from "../database/processes";
 import { setRecent } from "../shell/menu";
 
@@ -207,6 +208,7 @@ export function findLocal() {
 /** Backup, restore and the process list, on a launcher row's right-click and the workspace's Tools button. */
 export function toolsMenu(c: Saved, database?: string | null): MenuItem[] {
   const items: MenuItem[] = dumps(c) ? [["Backup…", () => openBackup(c, database)], ["Restore…", () => openRestore(c, database, confirmDialog)]] : [];
+  if (syncs(c)) items.push(["Sync Database…", () => openSync(c, database, confirmDialog)]);
   if (hasProcesses(c)) items.push(...(items.length ? ["-" as const] : []), ["Processes", () => openProcesses(c, confirmDialog)]);
   return items;
 }
