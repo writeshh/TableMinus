@@ -86,12 +86,14 @@ const TYPES: Record<string, string[]> = {
     "GEOGRAPHY", "ARRAY<STRING>", "STRUCT<a STRING>"],
   snowflake: ["NUMBER(38,0)", "NUMBER(10,2)", "FLOAT", "VARCHAR", "VARCHAR(255)", "BOOLEAN", "DATE", "TIMESTAMP_NTZ", "TIMESTAMP_LTZ",
     "TIMESTAMP_TZ", "TIME", "VARIANT", "OBJECT", "ARRAY", "BINARY", "GEOGRAPHY"],
+  athena: ["string", "int", "bigint", "smallint", "tinyint", "double", "float", "decimal(18,2)", "boolean", "date", "timestamp", "varchar(255)",
+    "char(10)", "binary", "array<string>", "map<string,string>", "struct<a:string>"],
   duckdb: ["INTEGER", "BIGINT", "SMALLINT", "VARCHAR", "BOOLEAN", "DECIMAL(18,3)", "DOUBLE", "REAL", "DATE", "TIMESTAMP",
     "TIMESTAMPTZ", "TIME", "INTERVAL", "UUID", "JSON", "BLOB"],
 };
 const kind = () => (host.conn()?.kind === "mariadb" ? "mysql" : sqlKind(host.conn()?.kind ?? "postgres"));
 /** Index methods to choose from when adding one (`ddl::IndexMethod`); SQLite has none. */
-const METHODS: Record<string, string[]> = { postgres: ["btree", "hash", "gist", "gin", "brin", "spgist"], mysql: ["btree", "hash"], sqlite: [], duckdb: [], mssql: [], clickhouse: [], oracle: [], bigquery: [], snowflake: [] };
+const METHODS: Record<string, string[]> = { postgres: ["btree", "hash", "gist", "gin", "brin", "spgist"], mysql: ["btree", "hash"], sqlite: [], duckdb: [], mssql: [], clickhouse: [], oracle: [], bigquery: [], snowflake: [], athena: [] };
 const blank = (s: string | null | undefined) => (s ?? "").trim() || null;
 const shortName = (table: string) => (homeSchema(kind()) ? table.split(".").slice(1).join(".") || table : table);
 
@@ -271,8 +273,8 @@ export async function showStructure(out: HTMLElement, tabId: number, table: stri
         table, create, name: shortName(table), comment: "", engine: "", collation: "",
         columns: [{ ...newColumn(), name: "id", primary: true, nullable: false }], indexes: [], fks: [], checks: [], triggers: [],
       };
-      if (!["sqlite", "duckdb", "clickhouse", "bigquery"].includes(kind())) d.columns[0].auto_increment = true; // these have none
-      d.columns[0].data_type = { postgres: "bigint", mysql: "bigint", sqlite: "INTEGER", duckdb: "BIGINT", mssql: "bigint", clickhouse: "UInt64", oracle: "NUMBER(19)", bigquery: "INT64", snowflake: "NUMBER(38,0)" }[kind()]!;
+      if (!["sqlite", "duckdb", "clickhouse", "bigquery", "athena"].includes(kind())) d.columns[0].auto_increment = true; // these have none
+      d.columns[0].data_type = { postgres: "bigint", mysql: "bigint", sqlite: "INTEGER", duckdb: "BIGINT", mssql: "bigint", clickhouse: "UInt64", oracle: "NUMBER(19)", bigquery: "INT64", snowflake: "NUMBER(38,0)", athena: "bigint" }[kind()]!;
       drafts.set(tabId, d);
       host.pendingChanged(); // the footer was drawn before this draft existed
     } else {
@@ -319,7 +321,7 @@ function draw(out: HTMLElement, tabId: number, d: Draft) {
   // Columns
   const types = el("datalist", { id: `types-${tabId}` }, ...TYPES[kind()].map((t) => el("option", { value: t })));
   // A new table takes the drafted order; MySQL and SQLite can also move an existing table's columns.
-  const movable = d.create || !["postgres", "snowflake", "duckdb", "mssql", "clickhouse", "oracle", "bigquery"].includes(kind()); // MySQL moves them; SQLite rebuilds the table
+  const movable = d.create || !["postgres", "snowflake", "duckdb", "mssql", "clickhouse", "oracle", "bigquery", "athena"].includes(kind()); // MySQL moves them; SQLite rebuilds the table
   const moveButtons = (c: ColumnDraft) => {
     const shown = d.columns.filter((x) => !x.dropped);
     const i = shown.indexOf(c);
@@ -417,7 +419,7 @@ function draw(out: HTMLElement, tabId: number, d: Draft) {
   const addCheck = addButton("Check", () => (d.checks.push({ name: `${d.name.trim()}_check${d.checks.length + 1}`, definition: "", added: true }), redraw()));
   view.append(section("Checks", ["Name", "Definition", ""], checkRows, addCheck));
 
-  if (!["duckdb", "clickhouse", "bigquery", "snowflake"].includes(kind())) view.append(triggerSection(d, redraw, touched)); // they have no triggers
+  if (!["duckdb", "clickhouse", "bigquery", "snowflake", "athena"].includes(kind())) view.append(triggerSection(d, redraw, touched)); // they have no triggers
 
   out.replaceChildren(view);
 }
@@ -425,7 +427,7 @@ function draw(out: HTMLElement, tabId: number, d: Draft) {
 /** Postgres triggers call a function; MySQL and SQLite run statements (SQLite's go inside BEGIN … END). */
 const TRIGGER_BODY: Record<string, string> = {
   postgres: "Function to call, e.g. audit()", mysql: "Statement, e.g. SET NEW.updated_at = NOW()", sqlite: "Statements, e.g. UPDATE …;",
-  duckdb: "", mssql: "Statements; the changed rows are in inserted and deleted", clickhouse: "", bigquery: "", snowflake: "", oracle: "PL/SQL, e.g. :new.updated_at := SYSDATE;",
+  duckdb: "", mssql: "Statements; the changed rows are in inserted and deleted", clickhouse: "", bigquery: "", snowflake: "", athena: "", oracle: "PL/SQL, e.g. :new.updated_at := SYSDATE;",
 };
 
 /** Triggers: an existing one can be dropped, or edited (dropped, and added again as changed); added ones are forms. */
@@ -749,12 +751,12 @@ export function tableMenu(table: string): MenuItem[] {
       const v = await ask(`Clone ${table}`, [{ key: "to", label: "Name of the copy", value: `${shortName(table)}_copy` }, { key: "data", label: "Copy the rows too", value: true }], "Clone…");
       if (v?.to) runOp(`Clone ${table}`, { op: "clone", table, to: v.to, data: v.data }, "Clone", false);
     }],
-    ...(["duckdb", "clickhouse", "bigquery", "snowflake"].includes(k) ? [] : [["Reset auto-increment", () => runOp(`Reset auto-increment of ${table}`, { op: "reset_auto_increment", table }, "Reset", false)] as MenuItem]),
+    ...(["duckdb", "clickhouse", "bigquery", "snowflake", "athena"].includes(k) ? [] : [["Reset auto-increment", () => runOp(`Reset auto-increment of ${table}`, { op: "reset_auto_increment", table }, "Reset", false)] as MenuItem]),
     "-",
     ["Truncate…", async () => {
       const fields: Field[] = k === "postgres"
         ? [{ key: "restart_identity", label: "Restart identity (auto-increment)", value: false }, { key: "cascade", label: "Cascade to tables that reference it", value: false }]
-        : k === "sqlite" ? [{ key: "restart_identity", label: "Reset auto-increment", value: false }] : ["duckdb", "clickhouse", "bigquery", "snowflake"].includes(k) ? []
+        : k === "sqlite" ? [{ key: "restart_identity", label: "Reset auto-increment", value: false }] : ["duckdb", "clickhouse", "bigquery", "snowflake", "athena"].includes(k) ? []
         : k === "oracle" ? [{ key: "cascade", label: "Cascade to tables whose keys say ON DELETE CASCADE", value: false }] : fkField;
       const v = fields.length ? await ask(`Truncate ${table}`, fields, "Truncate…") : {};
       if (v) runOp(`Truncate ${table}`, { op: "truncate", table, cascade: !!v.cascade, restart_identity: !!v.restart_identity, ignore_fk: !!v.ignore_fk }, "Delete all rows", true);

@@ -38,7 +38,7 @@ pub struct Sequence {
     pub comment: Option<String>,
 }
 
-const NO_ROUTINES: Error = Error::Invalid("SQLite has no functions or procedures");
+const NO_ROUTINES: Error = Error::Invalid("this engine has no functions or procedures to edit");
 
 /// `FUNCTION` or `PROCEDURE`.
 fn routine_word(kind: ItemKind) -> Result<&'static str> {
@@ -104,7 +104,7 @@ pub fn routine_sql(d: Dialect, kind: ItemKind, name: &str, definition: &str, cre
         Dialect::My => Ok(vec![format!("DROP {what} IF EXISTS {}", d.ident(name)), def]),
         // ClickHouse keeps the plain CREATE FUNCTION it was made with; saving replaces it.
         Dialect::Click if kind == ItemKind::Function => Ok(vec![if create { def } else { or_replace(&def) }]),
-        Dialect::Lite | Dialect::Duck | Dialect::Click | Dialect::Ora => Err(NO_ROUTINES),
+        Dialect::Lite | Dialect::Duck | Dialect::Click | Dialect::Ora | Dialect::Ath => Err(NO_ROUTINES),
     }
 }
 
@@ -167,7 +167,7 @@ pub fn routine_template(d: Dialect, kind: ItemKind, name: &str) -> Result<String
         (Dialect::Mssql, ItemKind::Procedure) => {
             format!("CREATE PROCEDURE {t}\nAS\nBEGIN\n  SET NOCOUNT ON;\n  SELECT 1\nEND")
         }
-        (Dialect::Lite | Dialect::Duck | Dialect::Click, _) => return Err(NO_ROUTINES),
+        (Dialect::Lite | Dialect::Duck | Dialect::Click | Dialect::Ath, _) => return Err(NO_ROUTINES),
         _ => return Err(Error::Invalid("not a function or procedure")),
     })
 }
@@ -332,6 +332,7 @@ impl Conn {
             }
             Dialect::Red => return self.red_view_body(view).await,
             Dialect::Snow => vec![vec![Some(self.snow_ddl(view).await?)]],
+            Dialect::Ath => vec![vec![Some(self.athena_ddl(view).await?)]],
             Dialect::Pg => {
                 let (schema, name) = split(view);
                 self.fetch_with(
@@ -387,7 +388,7 @@ impl Conn {
         // SQLite, DuckDB, SQL Server and Oracle keep the whole CREATE VIEW statement.
         let text = if matches!(
             self.dialect(),
-            Dialect::Lite | Dialect::Duck | Dialect::Mssql | Dialect::Ora | Dialect::Snow
+            Dialect::Lite | Dialect::Duck | Dialect::Mssql | Dialect::Ora | Dialect::Snow | Dialect::Ath
         ) {
             sqlite_view_body(&text).ok_or(Error::Invalid("can't find the SELECT in this view's definition"))?
         } else {
@@ -456,7 +457,7 @@ impl Conn {
                 )
                 .await?
             }
-            Dialect::Lite | Dialect::Duck | Dialect::Click => return Err(NO_ROUTINES),
+            Dialect::Lite | Dialect::Duck | Dialect::Click | Dialect::Ath => return Err(NO_ROUTINES),
         };
         let d = self.dialect();
         let defs: Vec<String> = rows
@@ -564,7 +565,7 @@ impl Conn {
                     }
                     Dialect::My | Dialect::Ora | Dialect::Bq | Dialect::Mssql => vec![format!("DROP {what} {t}")],
                     Dialect::Click if kind == ItemKind::Function => vec![format!("DROP FUNCTION {t}")],
-                    Dialect::Lite | Dialect::Duck | Dialect::Click => return Err(NO_ROUTINES),
+                    Dialect::Lite | Dialect::Duck | Dialect::Click | Dialect::Ath => return Err(NO_ROUTINES),
                 }
             }
         })

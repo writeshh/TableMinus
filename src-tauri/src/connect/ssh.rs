@@ -129,13 +129,14 @@ pub async fn open_for(engine: Engine, url: &str, ssh: &Ssh, secret: Option<&Secr
         Engine::Oracle => 1521,
         Engine::Mssql => 1433,
         Engine::Clickhouse => 8123,
-        Engine::Libsql | Engine::Dynamodb | Engine::Bigquery | Engine::Snowflake => 443,
+        Engine::Libsql | Engine::Dynamodb | Engine::Bigquery | Engine::Snowflake | Engine::Athena => 443,
         Engine::D1 => return Err(Error::Invalid("Cloudflare D1 is reached through Cloudflare's API, not over SSH")),
         Engine::Sqlite | Engine::Duckdb => return Err(Error::Invalid("database files can't be opened over SSH")),
     };
     let u = url::Url::parse(url)?;
     let target_host = match engine {
         Engine::Snowflake => crate::sql::driver::snowflake::host(&u),
+        Engine::Athena => crate::sql::driver::athena::host(&u),
         _ => u.host_str().unwrap_or("127.0.0.1").to_string(),
     };
     let target_port = u.port().unwrap_or(default_port);

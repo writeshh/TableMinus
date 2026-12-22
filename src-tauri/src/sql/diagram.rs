@@ -216,6 +216,7 @@ impl Conn {
             Dialect::Pg => self.fetch_with(PG, &[schema]).await?,
             Dialect::Red => self.red_diagram(schema).await?,
             Dialect::Snow => self.snow_diagram(schema).await?,
+            Dialect::Ath => crate::sql::athena::diagram(&self.describe_all().await?),
             Dialect::My => self.fetch_with(MY, &[]).await?,
             Dialect::Lite => self.fetch_with(LITE, &[]).await?,
             Dialect::Duck => self.fetch_with(DUCK, &[]).await?,

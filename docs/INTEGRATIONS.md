@@ -22,6 +22,7 @@ All connections can go through an SSH tunnel (`connect/ssh.rs`, russh). The host
 | Oracle | oracle (ODPI-C) | Easy Connect Plus; `tcps` with system certificates or a wallet | Yes (`SET TRANSACTION READ ONLY`) | compose Oracle 23 Free; Instant Client needed on the host |
 | BigQuery | own HTTP client + `ring` | REST (`jobs.query`, `getQueryResults`); a service account's JSON key signs an OAuth token request; the emulator takes none | **No**: rests on the SQL parse | compose BigQuery emulator on 9050 (no key) |
 | Snowflake | own HTTP client + `ring` | REST (`/api/v2/statements`); an access token, or a key pair that signs a JWT | **No**: rests on the SQL parse | none; a stand-in HTTP server in the unit tests |
+| Amazon Athena | own HTTP client + `nosql/dynamo/sigv4.rs` | JSON API, signed with Signature Version 4; an access key or an AWS profile | **No**: rests on the SQL parse | none; a stand-in HTTP server in the unit tests |
 | Redis | own RESP2 client | TCP or TLS, AUTH with an ACL user | Command list (`redis::is_read_only`) | local Redis on 6379 |
 | MongoDB | mongodb | `mongodb://` and `+srv`, TLS with CA and client PEM | Operation kinds from the shell recording | compose 8.0 on 27018 |
 | DynamoDB | own HTTP client + SigV4 | Access key and secret, region; DynamoDB Local over plain HTTP | Statement class (only SELECT reads) | compose DynamoDB Local on 8001 |
@@ -37,6 +38,7 @@ Notable failure modes:
 - **Oracle** needs Instant Client 19 or later on the user's machine; without it the connection explains where to get it. Bundling it with the app is open.
 - **BigQuery** compares a column only with a value of its own type, and the app binds every value as text, so the SQL casts each to its column's type. A transaction exists only inside a script, so it's queued and sent at commit, as D1's is. Sign-in to Google is unit-tested only (the emulator needs no key).
 - **Snowflake**'s API gives each request its own session. The driver keeps the current database, schema, warehouse and role, and sends them with every statement. Statements that need a shared session (`USE`, `SET`, temporary tables) go out with the rest of their run as one request, and so does a transaction at commit. Keys aren't enforced, so a grid save first counts the rows each key matches. The API takes no password, MFA, SSO or Okta sign-in. No real account was tried.
+- **Amazon Athena** keeps no session: the driver sends the current database, workgroup and S3 result location with every statement. Results go to S3, so the workgroup or the connection needs a result location. For a profile without keys of its own, the app runs `aws configure export-credentials`, which needs AWS CLI 2.13 or later, and keeps the keys until shortly before they end. No real account was tried.
 - **D1** refuses `BEGIN`, so the driver queues a transaction's statements and sends them as one batch at commit.
 - **Cassandra in Docker or through a tunnel:** every node address is replaced by the one dialled (address translation), or the driver would try the containers' internal addresses.
 

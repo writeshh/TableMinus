@@ -183,7 +183,8 @@ async fn plan(conn: &mut Conn, source: &Source) -> Result<Plan> {
         let limit = request.limit.min(MAX_PAGE);
         (s.page(conn.dialect(), limit, request.offset), None)
     } else {
-        let total = conn.count(&s).await?;
+        // Athena would bill for reading the table twice.
+        let total = if conn.dialect() == Dialect::Ath { None } else { conn.count(&s).await? };
         (s.rows, total)
     };
     Ok(Plan { sql, params: s.params, table: Some(request.table), total })
@@ -289,9 +290,14 @@ async fn structure(conn: &mut Conn, table: &str) -> Result<String> {
             Ok(format!("{};\n", sql.ok_or(Error::Invalid("no such table"))?))
         }
         // SQL Server and DuckDB have the statement written (SQL Server) or kept (DuckDB), with the indexes, by `ddl`.
-        Dialect::Red | Dialect::Duck | Dialect::Mssql | Dialect::Click | Dialect::Ora | Dialect::Bq | Dialect::Snow => {
-            Ok(format!("{}\n", conn.ddl(table).await?))
-        }
+        Dialect::Red
+        | Dialect::Duck
+        | Dialect::Mssql
+        | Dialect::Click
+        | Dialect::Ora
+        | Dialect::Bq
+        | Dialect::Snow
+        | Dialect::Ath => Ok(format!("{}\n", conn.ddl(table).await?)),
         // ponytail: Postgres has no SHOW CREATE TABLE, so this is rebuilt from the columns: types, NOT NULL,
         // defaults and the primary key, without other constraints or indexes. Backups (pg_dump) copy everything.
         Dialect::Pg => {

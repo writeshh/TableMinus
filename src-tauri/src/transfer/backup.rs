@@ -491,6 +491,7 @@ fn dump_command(
             return Err(Error::Invalid("Oracle is backed up with Data Pump (expdp) or RMAN, outside the app"));
         }
         Engine::Snowflake => return Err(Error::Invalid(crate::sql::snowflake::BACKUP)),
+        Engine::Athena => return Err(Error::Invalid(crate::sql::athena::BACKUP)),
         Engine::Bigquery => {
             return Err(Error::Invalid("BigQuery tables are copied with snapshots or EXPORT DATA, in a SQL tab"));
         }
@@ -678,6 +679,7 @@ fn restore_command(
             return Err(Error::Invalid("Oracle is backed up with Data Pump (expdp) or RMAN, outside the app"));
         }
         Engine::Snowflake => return Err(Error::Invalid(crate::sql::snowflake::BACKUP)),
+        Engine::Athena => return Err(Error::Invalid(crate::sql::athena::BACKUP)),
         Engine::Bigquery => {
             return Err(Error::Invalid("BigQuery tables are copied with snapshots or EXPORT DATA, in a SQL tab"));
         }

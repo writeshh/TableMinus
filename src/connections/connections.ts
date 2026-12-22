@@ -5,7 +5,7 @@
 import { codeOf, invoke } from "../ipc";
 import { open as openFileDialog, save as saveFileDialog } from "@tauri-apps/plugin-dialog";
 import { el } from "../dom";
-import type { Flavor } from "./engines";
+import { extraQuery, type Flavor } from "./engines";
 import { readPref, writePref } from "../shell/prefs";
 import { withVault } from "../shell/vault";
 
@@ -150,7 +150,7 @@ type UrlConn = { kind: string; url: string; name: string; password: string; tls?
 
 // libpq's sslmode values are TLS_MODES' own; MySQL's ssl-mode spells them its way.
 const MYSQL_SSL: Record<string, string> = { disabled: "disable", preferred: "prefer", required: "require", verify_ca: "verify-ca", verify_identity: "verify-full" };
-const SCHEMES: Record<string, string> = { postgres: "postgres", postgresql: "postgres", mysql: "mysql", mariadb: "mariadb", redis: "redis", rediss: "redis", cockroachdb: "postgres", cockroach: "postgres", redshift: "postgres", mssql: "mssql", sqlserver: "mssql", clickhouse: "clickhouse", oracle: "oracle", bigquery: "bigquery", snowflake: "snowflake", libsql: "libsql", elasticsearch: "elasticsearch", elastics: "elasticsearch", cassandra: "cassandra" };
+const SCHEMES: Record<string, string> = { postgres: "postgres", postgresql: "postgres", mysql: "mysql", mariadb: "mariadb", redis: "redis", rediss: "redis", cockroachdb: "postgres", cockroach: "postgres", redshift: "postgres", mssql: "mssql", sqlserver: "mssql", clickhouse: "clickhouse", oracle: "oracle", bigquery: "bigquery", snowflake: "snowflake", athena: "athena", libsql: "libsql", elasticsearch: "elasticsearch", elastics: "elasticsearch", cassandra: "cassandra" };
 /** Schemes that name a flavor, with the port the server has by default (Postgres's own is 5432). */
 const FLAVOR_SCHEMES: Record<string, [Flavor, string]> = {
   "cockroachdb:": ["cockroach", ":26257"], "cockroach:": ["cockroach", ":26257"], "redshift:": ["redshift", ":5439"],
@@ -185,7 +185,7 @@ export function parseConnectionUrl(text: string): UrlConn {
     throw "That isn't a connection URL, e.g. postgresql://user@localhost:5432/db.";
   }
   const kind = SCHEMES[u.protocol.slice(0, -1).toLowerCase()];
-  if (!kind) throw `TableMinus can't open ${u.protocol}// URLs; it opens postgresql://, cockroachdb://, redshift://, mysql://, mariadb://, sqlserver://, clickhouse://, oracle://, bigquery://, snowflake://, libsql://, mongodb://, redis://, and SQLite and DuckDB files.`;
+  if (!kind) throw `TableMinus can't open ${u.protocol}// URLs; it opens postgresql://, cockroachdb://, redshift://, mysql://, mariadb://, sqlserver://, clickhouse://, oracle://, bigquery://, snowflake://, athena://, libsql://, mongodb://, redis://, and SQLite and DuckDB files.`;
   if (!u.hostname) throw "The URL has no host.";
   const db = decodeURIComponent(u.pathname.replace(/^\//, ""));
   const ssl = u.searchParams.get("sslmode") ?? u.searchParams.get("ssl-mode") ?? u.searchParams.get("ssl_mode");
@@ -194,10 +194,9 @@ export function parseConnectionUrl(text: string): UrlConn {
   const scheme = ["postgres", "redis", "mssql", "clickhouse", "oracle", "bigquery", "elasticsearch", "cassandra"].includes(kind) ? kind : "mysql"; // the backend's URL schemes
   // Turso hands out libsql://host?authToken=… links; the token is the password, kept in the keychain.
   if (kind === "libsql") return { kind, url: `libsql://${u.host}`, name: u.hostname, password: u.searchParams.get("authToken") ?? "" };
-  if (kind === "snowflake") {
+  if (kind === "snowflake" || kind === "athena") {
     const user = u.username ? `${u.username}@` : "";
-    const query = ["warehouse", "role"].filter((k) => u.searchParams.get(k)).map((k) => `${k}=${encodeURIComponent(u.searchParams.get(k)!)}`).join("&");
-    return { kind, url: `snowflake://${user}${u.host}${u.pathname.replace(/\/$/, "")}${query ? "?" + query : ""}`, name: db ? `${u.hostname}/${db}` : u.hostname, password: decodeURIComponent(u.password) };
+    return { kind, url: `${kind}://${user}${u.host}${u.pathname.replace(/\/$/, "")}${extraQuery(kind, (k) => u.searchParams.get(k))}`, name: db ? `${u.hostname}/${db}` : u.hostname, password: decodeURIComponent(u.password) };
   }
   const [flavor, defaultPort] = FLAVOR_SCHEMES[u.protocol] ?? [undefined, ""];
   const port = u.port ? `:${u.port}` : defaultPort;

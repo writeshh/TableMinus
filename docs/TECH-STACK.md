@@ -28,6 +28,7 @@ Versions are what `Cargo.lock` and `package-lock.json` held on 2026-10-18. The m
 | Oracle | oracle 0.6.3 (ODPI-C) | Needs Oracle Instant Client at run time, not at build time |
 | BigQuery | the HTTP client above + ring 0.17 | RS256 signatures for service account sign-in; ring was already in the tree |
 | Snowflake | the HTTP client above + ring 0.17 | RS256 signatures for key pair sign-in |
+| Amazon Athena | the HTTP client above | Signature Version 4 is shared with DynamoDB |
 | Redis | none: a RESP2 client in `nosql/redis.rs` | |
 | SQL parsing | sqlparser 0.63 (`visitor`) | Safe mode's read-only check, SQLite table rebuilds |
 | TLS | rustls 0.23.46 (ring), native-tls, rustls-native-certs | Both rustls providers end up compiled in; `install_tls_provider()` picks ring |

@@ -340,6 +340,9 @@ pub async fn run(conn: &mut Conn, imp: &Import, job: &Job) -> Result<u64> {
     if columns.iter().enumerate().any(|(i, c)| columns[..i].contains(c)) {
         return Err(Error::Invalid("two fields go into the same column"));
     }
+    if conn.dialect() == Dialect::Ath {
+        return Err(Error::Invalid(crate::sql::athena::IMPORT));
+    }
     if imp.create {
         // ClickHouse has no `text` type, and a table there needs an engine and an order.
         let click = conn.dialect() == Dialect::Click;

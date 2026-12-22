@@ -80,6 +80,9 @@
           <label data-f="database"><span>Database</span> <input name="database" placeholder="database name" /></label>
           <label data-engines="snowflake">Warehouse <input name="warehouse" spellcheck="false" placeholder="Optional, the user's own when empty" /></label>
           <label data-engines="snowflake">Role <input name="role" spellcheck="false" placeholder="Optional, the user's own when empty" /></label>
+          <label data-engines="athena">AWS profile <input name="profile" spellcheck="false" placeholder="Used in place of the access key" /></label>
+          <label data-engines="athena">Workgroup <input name="workgroup" spellcheck="false" placeholder="primary" /></label>
+          <label data-engines="athena">Results in <input name="output" spellcheck="false" placeholder="s3://my-bucket/results/, or empty for the workgroup's" /></label>
           <label data-f="ssl"><span>SSL mode</span> <select name="ssl"></select></label>
           <div class="tls-files">
             <label>SSL CA <span class="pick"><input name="ssl_ca" placeholder="Optional CA certificate (.pem)" /><button type="button" data-pick="ssl_ca">Choose…</button></span></label>

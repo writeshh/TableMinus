@@ -112,6 +112,9 @@ pub(crate) fn page_clause(d: Dialect, rows: &str, ordered: bool, limit: u32, off
         format!("{rows}{order} offset {offset} rows fetch next {limit} rows only")
     } else if d == Dialect::Ora {
         format!("{rows} offset {offset} rows fetch next {limit} rows only")
+    } else if d == Dialect::Ath {
+        let offset = if offset == 0 { String::new() } else { format!(" offset {offset}") };
+        format!("{rows}{offset} limit {limit}")
     } else {
         format!("{rows} limit {limit} offset {offset}")
     }
@@ -145,7 +148,7 @@ impl Browse {
 
 impl Conn {
     /// The column as text, for pattern matching and for conditions applied to every column. Only
-    /// Redshift needs its `data_type`: some of its types have no cast to text.
+    /// Redshift and Athena need its `data_type`: some of their types have no cast to text.
     fn text_expr(&self, column: &str, data_type: &str) -> String {
         let c = self.ident(column);
         match self.dialect() {
@@ -158,6 +161,8 @@ impl Conn {
             Dialect::Click => format!("toString({c})"),
             Dialect::Ora => format!("to_char({c})"),
             Dialect::Snow => format!("to_varchar({c})"),
+            // Athena's LIKE minds case, so both sides of one are lowered.
+            Dialect::Ath => crate::sql::driver::athena::text_expr(&c, data_type),
             // %t writes any type as text, arrays and structs included.
             Dialect::Bq => format!("format('%t', {c})"),
         }
@@ -173,7 +178,7 @@ impl Conn {
 
     /// One filter on one column. `as_text` compares the column's text form, for "any column" filters where
     /// a value typed for one column would be invalid for another's type.
-    /// `data_type` is the column's, which BigQuery needs to convert the value to, and Redshift to write it as text.
+    /// `data_type` is the column's, which BigQuery and Athena need to convert the value to, and Redshift to write it as text.
     fn compare(
         &self,
         column: &str,
@@ -194,13 +199,19 @@ impl Conn {
             Values::Shown => self.dialect().literal(&v),
         };
         let d = self.dialect();
-        // BigQuery compares a column only with a value of its own type; the value is bound as text.
-        let ty = (d == Dialect::Bq && !as_text).then_some(data_type);
+        // BigQuery and Athena compare a column only with a value of its own type; the value is bound as text.
+        let ty = (matches!(d, Dialect::Bq | Dialect::Ath) && !as_text).then_some(data_type);
         let mut value = |v: String, typed: bool| match ty.filter(|_| typed) {
+            Some(t) if d == Dialect::Ath => crate::sql::driver::athena::from_text(&bind(v), t),
             Some(t) => crate::sql::driver::bigquery::from_text(&bind(v), t),
             None => Ok(bind(v)),
         };
-        let pattern = |prefix, suffix| like_pattern(d, &f.value, prefix, suffix);
+        let athena = d == Dialect::Ath;
+        let matched = if athena { format!("lower({text})") } else { text.clone() };
+        let pattern = |prefix, suffix| {
+            let value = if athena { f.value.to_lowercase() } else { f.value.clone() };
+            like_pattern(d, &value, prefix, suffix)
+        };
         let escape = if matches!(d, Dialect::Click | Dialect::Bq) { "" } else { " escape '!'" };
         Ok(match f.op {
             Op::Eq => format!("{e} = {}", value(f.value.clone(), true)?),
@@ -209,10 +220,10 @@ impl Conn {
             Op::Le => format!("{e} <= {}", value(f.value.clone(), true)?),
             Op::Gt => format!("{e} > {}", value(f.value.clone(), true)?),
             Op::Ge => format!("{e} >= {}", value(f.value.clone(), true)?),
-            Op::Contains => format!("{text} {like} {}{escape}", value(pattern(true, true), false)?),
-            Op::NotContains => format!("{text} not {like} {}{escape}", value(pattern(true, true), false)?),
-            Op::StartsWith => format!("{text} {like} {}{escape}", value(pattern(false, true), false)?),
-            Op::EndsWith => format!("{text} {like} {}{escape}", value(pattern(true, false), false)?),
+            Op::Contains => format!("{matched} {like} {}{escape}", value(pattern(true, true), false)?),
+            Op::NotContains => format!("{matched} not {like} {}{escape}", value(pattern(true, true), false)?),
+            Op::StartsWith => format!("{matched} {like} {}{escape}", value(pattern(false, true), false)?),
+            Op::EndsWith => format!("{matched} {like} {}{escape}", value(pattern(true, false), false)?),
             Op::In | Op::NotIn => {
                 let items: Vec<String> =
                     f.value.split(',').map(str::trim).filter(|v| !v.is_empty()).map(String::from).collect();
@@ -346,7 +357,8 @@ impl Conn {
             | Dialect::Mssql
             | Dialect::Click
             | Dialect::Bq
-            | Dialect::Snow => return None,
+            | Dialect::Snow
+            | Dialect::Ath => return None,
         };
         self.fetch_with(&format!("select {expr} from {from} where 1 = 0"), &[]).await.ok().map(|_| expr)
     }
@@ -367,9 +379,11 @@ impl Conn {
             Some(over) if req.count && req.filters.is_empty() => self.estimate(&req.table, over).await,
             _ => None,
         };
+        // Athena bills a count by what it reads, so it counts only when asked for no rows: the grid's Count button.
+        let counts = req.count && (self.dialect() != Dialect::Ath || req.limit == 0);
         let total = match estimate {
             Some(n) => Some(n),
-            None if req.count => self.count(&s).await?,
+            None if counts => self.count(&s).await?,
             None => None,
         };
         Ok(Page { columns: s.columns, rows, total, estimated: estimate.is_some(), ids })

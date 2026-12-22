@@ -247,7 +247,8 @@ fn find<'a>(d: Dialect, t: &Target<'a>, types: &HashMap<String, String>, parts: 
             | Dialect::Mssql
             | Dialect::Click
             | Dialect::Bq
-            | Dialect::Snow => {
+            | Dialect::Snow
+            | Dialect::Ath => {
                 return Err(Error::Invalid("this engine has no row identity"));
             }
         };
@@ -278,6 +279,9 @@ fn plan<'a>(
         return Err(Error::Invalid(
             "ClickHouse changes rows with ALTER TABLE … UPDATE and DELETE; write them in a SQL tab",
         ));
+    }
+    if d == Dialect::Ath {
+        return Err(Error::Invalid(crate::sql::athena::READ_ONLY));
     }
     let t = d.table_ident(table);
     let mut plan = Vec::new();
@@ -568,6 +572,8 @@ impl Conn {
             Dialect::Lite => format!("select hex(substr({c}, 1, {HEX_PREVIEW})), length(cast({c} as blob))"),
             Dialect::Bq => format!("select to_hex(substr({c}, 1, {HEX_PREVIEW})), length({c})"),
             Dialect::Snow => format!("select hex_encode(substr({c}, 1, {HEX_PREVIEW})), octet_length({c})"),
+            // Its rows have no key to find one by, and the grid shows the bytes already.
+            Dialect::Ath => return Err(Error::Invalid("Athena shows a binary value in the grid, as hex")),
         };
         let mut parts = vec![Part::Sql(format!("{select} from {}", d.table_ident(table)))];
         // BigQuery converts the key's values to their columns' types.
@@ -628,7 +634,8 @@ impl Conn {
             | Dialect::Click
             | Dialect::Ora
             | Dialect::Bq
-            | Dialect::Snow => {}
+            | Dialect::Snow
+            | Dialect::Ath => {}
         }
         Ok(out)
     }

@@ -2,7 +2,7 @@
 // outside strings, quoted names, comments and Postgres dollar quotes; and finding the one table a plain SELECT
 // reads. Pure, so it's tested on its own (statements.test.ts).
 
-export type Dialect = "postgres" | "mysql" | "mariadb" | "sqlite" | "duckdb" | "mssql" | "clickhouse" | "oracle" | "bigquery" | "snowflake";
+export type Dialect = "postgres" | "mysql" | "mariadb" | "sqlite" | "duckdb" | "mssql" | "clickhouse" | "oracle" | "bigquery" | "snowflake" | "athena";
 export type Statement = { from: number; to: number; text: string };
 
 /** The engine whose SQL a connection kind speaks: libSQL and Cloudflare D1 are SQLite over HTTP. */

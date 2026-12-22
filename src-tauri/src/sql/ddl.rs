@@ -11,6 +11,7 @@ mod rebuild;
 pub(crate) use rebuild::checks as lite_checks;
 
 use crate::error::{Error, Result};
+use crate::sql::athena::NO_KEYS;
 use crate::sql::db::{Conn, Dialect};
 use crate::sql::snowflake::{NO_INDEXES, beside};
 use crate::sql::structure::{ColumnInfo, Structure};
@@ -105,6 +106,7 @@ impl IndexMethod {
             (Dialect::Bq, _) => Err(Error::Invalid(BQ_INDEXES)),
             (Dialect::Red, _) => Err(Error::Invalid(RED_INDEXES)),
             (Dialect::Snow, _) => Err(Error::Invalid(NO_INDEXES)),
+            (Dialect::Ath, _) => Err(Error::Invalid(NO_KEYS)),
         }
     }
 }
@@ -506,6 +508,7 @@ fn trigger_sql(
     Ok(match d {
         Dialect::Bq => return Err(Error::Invalid("BigQuery has no triggers")),
         Dialect::Red => return Err(Error::Invalid("Redshift has no triggers")),
+        Dialect::Ath => return Err(Error::Invalid(NO_KEYS)),
         Dialect::Snow => return Err(Error::Invalid("Snowflake has no triggers; a stream and a task do their work")),
         Dialect::Pg => {
             let events = events.iter().map(|e| e.sql()).collect::<Vec<_>>().join(" OR ");
@@ -564,6 +567,7 @@ fn primary_key_sql(d: Dialect, t: &str, current: &Structure, columns: &[String])
     let add = (!columns.is_empty()).then(|| format!("ADD PRIMARY KEY ({})", idents(d, columns)));
     Ok(match d {
         Dialect::Lite => return Err(Error::SqliteRebuild("change the primary key")),
+        Dialect::Ath => return Err(Error::Invalid(NO_KEYS)),
         Dialect::Duck => {
             return Err(Error::Invalid("DuckDB can't change the primary key of a table; create a new table instead"));
         }
@@ -631,6 +635,9 @@ fn foreign_key_sql(d: Dialect, name: &str, columns: &[String], ref_table: &str, 
 /// statements that create it. A rename comes last, so everything before it can use the old name.
 #[expect(clippy::too_many_lines, reason = "one arm per kind of change, each short")]
 pub fn alter_sql(d: Dialect, table: &str, current: Option<&Structure>, changes: &[Change]) -> Result<Vec<String>> {
+    if d == Dialect::Ath {
+        return crate::sql::athena::alter_sql(table, current, changes);
+    }
     let t = d.table_ident(not_blank(table, "the table needs a name")?);
     let Some(current) = current else { return create_sql(d, table, &t, changes) };
     let comment_on_column = |column: &str, comment: Option<&str>| {
@@ -712,6 +719,7 @@ pub fn alter_sql(d: Dialect, table: &str, current: Option<&Structure>, changes: 
                 }
                 Dialect::My => format!("ALTER TABLE {t} DROP FOREIGN KEY {}", d.ident(name)),
                 Dialect::Lite => return Err(Error::SqliteRebuild("drop a foreign key")),
+                Dialect::Ath => return Err(Error::Invalid(NO_KEYS)),
                 Dialect::Duck => return Err(Error::Invalid(DUCK_CONSTRAINTS)),
                 Dialect::Click => return Err(Error::Invalid(CLICK_CONSTRAINTS)),
             }),
@@ -788,7 +796,8 @@ fn drop_index_sql(d: Dialect, table: &str, t: &str, current: &Structure, name: &
         Dialect::My if index.is_some_and(|i| i.primary) => format!("ALTER TABLE {t} DROP PRIMARY KEY"),
         Dialect::My | Dialect::Mssql => format!("DROP INDEX {} ON {t}", d.ident(name)),
         Dialect::Click => format!("ALTER TABLE {t} DROP INDEX {}", d.ident(name)),
-        Dialect::Lite | Dialect::Ora => format!("DROP INDEX {}", d.ident(name)),
+        // Athena has none, and its changes are written by `athena::alter_sql`.
+        Dialect::Lite | Dialect::Ora | Dialect::Ath => format!("DROP INDEX {}", d.ident(name)),
         Dialect::Bq | Dialect::Snow if index.is_some_and(|i| i.primary) => {
             format!("ALTER TABLE {t} DROP PRIMARY KEY")
         }
@@ -806,6 +815,8 @@ fn comment_sql(d: Dialect, t: &str, comment: Option<&str>) -> Result<String> {
         Dialect::Ora | Dialect::Snow => format!("COMMENT ON TABLE {t} IS {}", d.literal(comment.unwrap_or_default())),
         Dialect::My => format!("ALTER TABLE {t} COMMENT = {}", d.literal(comment.unwrap_or_default())),
         Dialect::Lite => return Err(Error::Invalid("SQLite tables have no comments")),
+        // `athena::alter_sql` writes its own.
+        Dialect::Ath => return Err(Error::Invalid("Athena keeps a table's comment as a property")),
         Dialect::Mssql => {
             return Err(Error::Invalid("SQL Server comments are extended properties; set them in a SQL tab"));
         }
@@ -952,6 +963,8 @@ fn modify_column_sql(d: Dialect, table: &str, t: &str, cur: &ColumnInfo, want: &
     let col = d.ident(name);
     let mut out = Vec::new();
     match d {
+        // `athena::alter_sql` writes its own.
+        Dialect::Ath => return Err(Error::Invalid(crate::sql::athena::PLAIN)),
         // One ALTER COLUMN per change; BigQuery can loosen NOT NULL but not add it.
         Dialect::Bq => {
             if reincremented {
@@ -1421,6 +1434,7 @@ impl Conn {
     pub(crate) async fn is_view(&mut self, table: &str) -> Result<bool> {
         let rows = match self.dialect() {
             Dialect::Snow => return self.snow_is_view(table).await,
+            Dialect::Ath => return Ok(crate::sql::athena::is_view(&self.describe(table).await?)),
             Dialect::Bq => {
                 let kind = self.describe(table).await?["type"].as_str().map(String::from);
                 return Ok(matches!(kind.as_deref(), Some("VIEW" | "MATERIALIZED_VIEW")));
@@ -1495,6 +1509,10 @@ impl Conn {
     /// The statements for a table operation.
     pub async fn op_sql(&mut self, op: &TableOp) -> Result<Vec<String>> {
         let d = self.dialect();
+        if d == Dialect::Ath {
+            let view = matches!(op, TableOp::Drop { table, .. } if self.is_view(table).await?);
+            return Ok(vec![crate::sql::athena::op_sql(op, view)?]);
+        }
         let pg_only = || Error::Invalid("only Postgres has schemas here; MySQL's are its databases");
         Ok(match op {
             TableOp::Rename { table, to } => {
@@ -1510,7 +1528,7 @@ impl Conn {
                         if *cascade { " CASCADE" } else { "" }
                     )],
                     Dialect::My => without_fk_checks(*ignore_fk, format!("TRUNCATE TABLE {t}")),
-                    Dialect::Duck => vec![format!("DELETE FROM {t}")],
+                    Dialect::Duck | Dialect::Ath => vec![format!("DELETE FROM {t}")],
                     Dialect::Red | Dialect::Mssql | Dialect::Click | Dialect::Bq | Dialect::Snow => {
                         vec![format!("TRUNCATE TABLE {t}")]
                     }
@@ -1535,7 +1553,7 @@ impl Conn {
                     Dialect::My => without_fk_checks(*ignore_fk, format!("DROP {kind} {t}")),
                     // Foreign keys aren't enforced on this app's SQLite connections, so nothing to ignore.
                     Dialect::Ora if kind == "TABLE" && *cascade => vec![format!("DROP TABLE {t} CASCADE CONSTRAINTS")],
-                    Dialect::Lite | Dialect::Mssql | Dialect::Click | Dialect::Ora | Dialect::Bq => {
+                    Dialect::Lite | Dialect::Mssql | Dialect::Click | Dialect::Ora | Dialect::Bq | Dialect::Ath => {
                         vec![format!("DROP {kind} {t}")]
                     }
                 }
@@ -1565,6 +1583,9 @@ impl Conn {
         let d = self.dialect();
         if matches!(d, Dialect::Lite | Dialect::Duck) {
             return Err(Error::Invalid("a SQLite or DuckDB file is its only database"));
+        }
+        if d == Dialect::Ath {
+            return Ok(vec![crate::sql::athena::database_sql(op)?]);
         }
         Ok(match op {
             DbOp::Create { name, encoding, collation } => {
@@ -1664,7 +1685,9 @@ impl Conn {
                 "select name, '' from sys.fn_helpcollations() order by 1",
             ),
             // Always UTF-8.
-            Dialect::Red | Dialect::Snow => return Ok(DbOptions { encodings: vec![], collations: vec![] }),
+            Dialect::Red | Dialect::Snow | Dialect::Ath => {
+                return Ok(DbOptions { encodings: vec![], collations: vec![] });
+            }
             Dialect::Click => {
                 ("select name from system.databases where 1 = 0", "select name, '' from system.databases where 1 = 0")
             }
@@ -1710,7 +1733,9 @@ impl Conn {
             Dialect::Click => format!("CREATE TABLE {new} AS {from}"),
             // The columns and rows, without keys, descriptions or partitioning (CREATE TABLE … COPY keeps them, but
             // not every BigQuery takes it: the emulator doesn't).
-            Dialect::Bq => format!("CREATE TABLE {new} AS SELECT * FROM {from}{}", if data { "" } else { " LIMIT 0" }),
+            Dialect::Bq | Dialect::Ath => {
+                format!("CREATE TABLE {new} AS SELECT * FROM {from}{}", if data { "" } else { " LIMIT 0" })
+            }
             // Columns and NOT NULL, not keys or indexes; the rows in the same statement.
             Dialect::Ora => {
                 format!("CREATE TABLE {new} AS SELECT * FROM {from}{}", if data { "" } else { " WHERE 1 = 0" })
@@ -1762,6 +1787,7 @@ impl Conn {
             // InnoDB raises a value below the largest one to one past it.
             Dialect::My => vec![format!("ALTER TABLE {t} AUTO_INCREMENT = 1")],
             Dialect::Duck => return Err(Error::Invalid("DuckDB has no auto-increment columns")),
+            Dialect::Ath => return Err(Error::Invalid(crate::sql::athena::PLAIN)),
             Dialect::Click => return Err(Error::Invalid("ClickHouse has no auto-increment columns")),
             Dialect::Red => return Err(Error::Invalid("Redshift can't reset an identity column")),
             Dialect::Snow => return Err(Error::Invalid("Snowflake can't reset an auto-increment column")),
@@ -1814,6 +1840,7 @@ impl Conn {
             |rows: Vec<Vec<Option<String>>>, i: usize| rows.into_iter().next().and_then(|mut r| r.get_mut(i)?.take());
         match self.dialect() {
             Dialect::Snow => self.snow_ddl(table).await,
+            Dialect::Ath => self.athena_ddl(table).await,
             // INFORMATION_SCHEMA writes it whole; where it has no `ddl` (the emulator), it's written from the table.
             Dialect::Bq => {
                 match self
@@ -1957,13 +1984,14 @@ impl Conn {
 
     /// [`Conn::run_ddl`] without the foreign key pragmas around it.
     async fn run_in_transaction(&mut self, statements: &[String]) -> Result<()> {
-        // MySQL, Oracle and Snowflake commit each DDL statement themselves; ClickHouse has no transactions, and BigQuery's take
+        // MySQL, Oracle and Snowflake commit each DDL statement themselves; ClickHouse and Athena have no transactions, and BigQuery's take
         // no DDL.
         // Redshift takes DDL in a transaction, except a change of a column's type.
         let retypes = self.dialect() == Dialect::Red && statements.iter().any(|s| s.contains(" ALTER COLUMN "));
-        let commits =
-            matches!(self.dialect(), Dialect::My | Dialect::Click | Dialect::Ora | Dialect::Bq | Dialect::Snow)
-                || retypes;
+        let commits = matches!(
+            self.dialect(),
+            Dialect::My | Dialect::Click | Dialect::Ora | Dialect::Bq | Dialect::Snow | Dialect::Ath
+        ) || retypes;
         if !commits && statements.len() > 1 {
             self.query("begin transaction").await?;
             for s in statements {

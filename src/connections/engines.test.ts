@@ -111,6 +111,17 @@ test("engineId is the flavor when there is one, and the capability checks follow
   assert.ok(!managesUsers({ ...base, kind: "duckdb" }) && !hasProcesses({ ...base, kind: "duckdb" }));
 });
 
+test("an Athena URL keeps the region, database, profile, workgroup and output", () => {
+  const a = { ...blank, host: "eu-north-1", database: "logs" };
+  const url = networkUrl("athena", a, { profile: "work", workgroup: "team a", output: "s3://b/r/" });
+  assert.equal(url, "athena://eu-north-1/logs?profile=work&workgroup=team%20a&output=s3%3A%2F%2Fb%2Fr%2F");
+  const d = engine("athena").defaults!;
+  assert.deepEqual(addressOf(url, d, "athena"), { ...a, profile: "work", workgroup: "team a", output: "s3://b/r/" });
+  assert.equal(networkUrl("athena", { ...blank, user: "AKIA" }), "athena://AKIA@us-east-1");
+  assert.throws(() => networkUrl("athena", blank), /access key ID/);
+  assert.throws(() => networkUrl("athena", { ...blank, user: "AKIA" }, { output: "my-bucket" }), /S3 address/);
+});
+
 test("a Snowflake URL keeps the account, database, schema, warehouse and role", () => {
   const a = { ...blank, host: "myorg-acct", user: "ann@x.com", database: "MY_DB/\"my schema\"" };
   const url = networkUrl("snowflake", a, { warehouse: "wh", role: "" });

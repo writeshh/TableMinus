@@ -2,6 +2,7 @@
 //! (catalog queries, DDL) on top of it by the engine's [`Dialect`]. A new SQL engine is a new `Driver`, a `Dialect`
 //! variant, and the arms the compiler then points out where SQL differs.
 
+pub mod athena;
 pub mod bigquery;
 pub mod clickhouse;
 pub mod d1;
@@ -200,6 +201,11 @@ pub trait Driver: Send {
 
     /// A table as the engine's API describes it, for engines whose SQL catalog leaves things out (BigQuery).
     async fn describe(&mut self, _table: &str) -> Result<serde_json::Value> {
+        Err(Error::Invalid("this engine describes tables in SQL"))
+    }
+
+    /// Every table of the current database as [`Driver::describe`] gives one, for engines that list them so (Athena).
+    async fn describe_all(&mut self) -> Result<Vec<serde_json::Value>> {
         Err(Error::Invalid("this engine describes tables in SQL"))
     }
 

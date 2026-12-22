@@ -2,7 +2,7 @@
 
 Personal database client for macOS and Linux: Tauri 2, a Rust core, a plain TypeScript UI.
 
-- Engines: PostgreSQL, Amazon Redshift, CockroachDB, Greenplum, MySQL, MariaDB, SQLite (and SQLCipher), DuckDB, SQL Server, ClickHouse, libSQL/Turso, Cloudflare D1, Oracle, Snowflake, Redis, MongoDB, DynamoDB, Elasticsearch and Cassandra. Their depth varies; [docs/features/engines.md](docs/features/engines.md) explains how engines are built.
+- Engines: PostgreSQL, Amazon Redshift, CockroachDB, Greenplum, MySQL, MariaDB, SQLite (and SQLCipher), DuckDB, SQL Server, ClickHouse, libSQL/Turso, Cloudflare D1, Oracle, Snowflake, Amazon Athena, Redis, MongoDB, DynamoDB, Elasticsearch and Cassandra. Their depth varies; [docs/features/engines.md](docs/features/engines.md) explains how engines are built.
 - Connections live in `connections.json` in the app config folder; passwords live in the OS keychain (macOS Keychain, Linux Secret Service), never in the file.
 - Safe mode: any query that `sqlparser` can't prove read-only asks for confirmation before it runs.
 

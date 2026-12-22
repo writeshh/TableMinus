@@ -20,6 +20,9 @@ version in `src-tauri/tauri.conf.json`.
   another. A review shows which tables are created, replaced or deleted before anything runs, and the target can be
   backed up first. On PostgreSQL a sync that fails or is cancelled leaves the target as it was. It needs the server's
   client tools (`pg_dump` and `psql`, or `mysqldump` and `mysql`).
+- New: Amazon Athena connections. Sign in with an access key or an AWS profile, and choose the workgroup and the S3
+  place for results. The sidebar, structure and diagram run no queries, so they cost nothing; the grid counts rows only
+  when you press Count, because Athena bills by the data a query reads. Rows are read-only in the grid.
 - New: Snowflake connections. Sign in with a programmatic access token, an OAuth token, or a private key pasted into the
   form; Snowflake's API for apps takes no password, SSO or Okta sign-in. The sidebar, grid editing, structure, diagram,
   import and export work. Tables without a primary key are read-only, and backup, users and processes are off. It was

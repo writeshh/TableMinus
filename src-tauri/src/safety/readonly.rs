@@ -5,8 +5,8 @@ use sqlparser::ast::{
     Delete, Expr, FromTable, ObjectName, ObjectNamePart, Select, Statement, TableFactor, TableWithJoins, Visit, Visitor,
 };
 use sqlparser::dialect::{
-    BigQueryDialect, ClickHouseDialect, Dialect, DuckDbDialect, MsSqlDialect, MySqlDialect, OracleDialect,
-    PostgreSqlDialect, SQLiteDialect, SnowflakeDialect,
+    BigQueryDialect, ClickHouseDialect, Dialect, DuckDbDialect, GenericDialect, MsSqlDialect, MySqlDialect,
+    OracleDialect, PostgreSqlDialect, SQLiteDialect, SnowflakeDialect,
 };
 use sqlparser::parser::Parser;
 use std::ops::ControlFlow;
@@ -92,6 +92,7 @@ fn parse(engine: Engine, sql: &str) -> Option<Vec<Statement>> {
         Engine::Oracle => &OracleDialect {},
         Engine::Bigquery => &BigQueryDialect {},
         Engine::Snowflake => &SnowflakeDialect {},
+        Engine::Athena => &GenericDialect {}, // both quote characters: DDL has backticks
         Engine::Redis | Engine::Mongodb | Engine::Dynamodb | Engine::Elasticsearch | Engine::Cassandra => return None,
     };
     Parser::parse_sql(dialect, sql).ok()
@@ -192,7 +193,7 @@ impl Visitor for Writes {
 #[cfg(test)]
 mod tests {
     use super::{EveryRow, every_row, is_read_only};
-    use crate::sql::db::Engine::{Mssql, Mysql, Postgres, Redis, Snowflake, Sqlite};
+    use crate::sql::db::Engine::{Athena, Mssql, Mysql, Postgres, Redis, Snowflake, Sqlite};
 
     #[test]
     fn every_row_should_find_updates_and_deletes_without_where() {
@@ -279,6 +280,25 @@ mod tests {
             "select 'a\\'; delete from t; --'; delete from t",
         ] {
             assert!(!is_read_only(Snowflake, sql), "{sql}");
+        }
+    }
+
+    #[test]
+    fn athena_reads_should_pass_and_its_own_statements_ask() {
+        for sql in ["select \"a b\", x[1] from \"db\".t offset 5 limit 10", "with q as (select 1) select * from q"] {
+            assert!(is_read_only(Athena, sql), "{sql}");
+        }
+        for sql in [
+            "unload (select * from t) to 's3://b/x/' with (format = 'PARQUET')",
+            "msck repair table `t`",
+            "optimize t rewrite data using bin_pack",
+            "vacuum t",
+            "create table u as select * from t",
+            "alter table `t` add columns (`a` int)",
+            "execute p using 1",
+            "select 1; drop table `t`",
+        ] {
+            assert!(!is_read_only(Athena, sql), "{sql}");
         }
     }
 

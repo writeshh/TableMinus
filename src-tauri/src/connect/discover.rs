@@ -257,6 +257,7 @@ fn label(kind: Engine, flavor: Option<Flavor>) -> &'static str {
         (Engine::Oracle, _) => "Oracle",
         (Engine::Bigquery, _) => "BigQuery",
         (Engine::Snowflake, _) => "Snowflake",
+        (Engine::Athena, _) => "Amazon Athena",
         (Engine::Sqlite, _) => "SQLite",
         (Engine::Duckdb, _) => "DuckDB",
         (Engine::Mssql, _) => "SQL Server",
@@ -412,7 +413,7 @@ fn local_port(c: &Saved) -> Option<u16> {
         Engine::Mssql => Some(1433),
         Engine::Clickhouse => Some(8123),
         Engine::Libsql => Some(8080),
-        Engine::Sqlite | Engine::Duckdb | Engine::D1 | Engine::Snowflake => None,
+        Engine::Sqlite | Engine::Duckdb | Engine::D1 | Engine::Snowflake | Engine::Athena => None,
     })
 }
 

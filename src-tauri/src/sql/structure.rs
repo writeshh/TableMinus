@@ -303,6 +303,7 @@ impl Conn {
             Dialect::Pg => self.pg_structure(table).await?,
             Dialect::Red => self.red_structure(table).await?,
             Dialect::Snow => self.snow_structure(table).await?,
+            Dialect::Ath => crate::sql::athena::structure(&self.describe(table).await?),
             Dialect::My => self.my_structure(table).await?,
             Dialect::Lite => self.lite_structure(table).await?,
             Dialect::Duck => self.duck_structure(table).await?,

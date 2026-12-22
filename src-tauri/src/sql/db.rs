@@ -3,6 +3,7 @@
 
 use crate::connect::tls::Tls;
 use crate::error::{Error, Result};
+use crate::sql::driver::athena::Athena;
 use crate::sql::driver::bigquery::BigQuery;
 use crate::sql::driver::clickhouse::ClickHouse;
 use crate::sql::driver::d1::D1;
@@ -50,6 +51,7 @@ pub enum Engine {
     Oracle,
     Bigquery,
     Snowflake,
+    Athena,
 }
 
 /// Per-connection options beyond host, user and TLS. Engine-specific ones are ignored by other engines.
@@ -175,6 +177,8 @@ pub enum Dialect {
     Ora,
     Bq,
     Snow,
+    /// Amazon Athena's queries, which are Trino's; its DDL is Hive's (`sql/athena.rs`).
+    Ath,
 }
 
 impl Dialect {
@@ -213,7 +217,7 @@ impl Dialect {
             Dialect::Pg => format!("E'{}'", quoted.replace('\\', "\\\\")),
             // Redshift comes from Postgres 8.0, whose plain strings read backslash escapes (QUOTE_LITERAL doubles them).
             Dialect::My | Dialect::Red | Dialect::Snow => format!("'{}'", quoted.replace('\\', "\\\\")),
-            Dialect::Lite | Dialect::Duck | Dialect::Ora => format!("'{quoted}'"),
+            Dialect::Lite | Dialect::Duck | Dialect::Ora | Dialect::Ath => format!("'{quoted}'"),
             // N'…' keeps characters outside the database's code page; a backslash is only a backslash.
             Dialect::Mssql => format!("N'{quoted}'"),
             // A quoted string may not hold a line break either.
@@ -229,7 +233,7 @@ impl Dialect {
     /// The placeholder for the `n`th (1-based) bound parameter.
     pub fn param(self, n: usize) -> String {
         match self {
-            Dialect::My | Dialect::Snow => "?".into(),
+            Dialect::My | Dialect::Snow | Dialect::Ath => "?".into(),
             Dialect::Mssql => format!("@P{n}"),
             Dialect::Click => format!("{{p{n}:String}}"),
             Dialect::Ora => format!(":{n}"),
@@ -286,6 +290,7 @@ impl Conn {
                 Engine::D1 => Box::new(D1::open(url, password, tls).await?),
                 Engine::Bigquery => Box::new(BigQuery::open(url, password, tls, tunnel_port).await?),
                 Engine::Snowflake => Box::new(Snowflake::open(url, password, tls, tunnel_port).await?),
+                Engine::Athena => Box::new(Athena::open(url, password, tls, tunnel_port).await?),
                 // Boxed: tiberius's connect future is big.
                 Engine::Mssql => Box::new(Box::pin(SqlServer::open(url, password, tls, options, tunnel_port)).await?),
                 Engine::Redis => return Err(Error::Invalid("Redis isn't SQL; it opens through redis_connect")),
@@ -348,7 +353,7 @@ impl Conn {
             Dialect::Ora => self
                 .scalar("select case when sys_context('USERENV', 'NETWORK_PROTOCOL') = 'tcps' then 'TLS' end from dual")
                 .await?,
-            Dialect::Snow => Some("HTTPS".into()),
+            Dialect::Snow | Dialect::Ath => Some("HTTPS".into()),
             Dialect::Lite | Dialect::Duck | Dialect::Click | Dialect::Bq => None,
         };
         Ok(cipher.filter(|c| !c.is_empty()))
@@ -439,6 +444,14 @@ impl Conn {
                 "select table, name from system.columns where database = currentDatabase() order by table, position"
             }
             Dialect::Snow => return self.snow_schema().await,
+            Dialect::Ath => {
+                let tables = self.driver.describe_all().await?;
+                let named = |t: &serde_json::Value| {
+                    let table = t["Name"].as_str().unwrap_or_default().to_string();
+                    crate::sql::athena::columns(t).into_iter().map(move |c| (table.clone(), c.name)).collect::<Vec<_>>()
+                };
+                return Ok(tables.iter().flat_map(named).collect());
+            }
             // The default dataset's; INFORMATION_SCHEMA without a dataset reads it (the emulator has none while the
             // dataset is empty).
             Dialect::Bq => {
@@ -509,7 +522,7 @@ impl Conn {
                 "select username from all_users where oracle_maintained = 'N' \
                  or username = sys_context('USERENV', 'CURRENT_SCHEMA') order by 1"
             }
-            Dialect::Bq => return self.driver.databases().await,
+            Dialect::Bq | Dialect::Ath => return self.driver.databases().await,
             Dialect::Snow => return self.snow_databases().await,
             Dialect::Lite | Dialect::Duck => return Ok(vec![]),
         };
@@ -524,7 +537,7 @@ impl Conn {
             Dialect::Mssql => self.scalar("select db_name()").await,
             Dialect::Click => self.scalar("select currentDatabase()").await,
             Dialect::Ora => self.scalar("select sys_context('USERENV', 'CURRENT_SCHEMA') from dual").await,
-            Dialect::Bq | Dialect::Snow => Ok(self.driver.database()),
+            Dialect::Bq | Dialect::Snow | Dialect::Ath => Ok(self.driver.database()),
             Dialect::Lite | Dialect::Duck => Ok(None),
         }
     }
@@ -539,6 +552,7 @@ impl Conn {
         }
         let (label, sql) = match self.dialect() {
             Dialect::Bq => return Ok("BigQuery".into()), // a service with no version to ask for
+            Dialect::Ath => return Ok("Amazon Athena".into()),
             Dialect::Pg | Dialect::Red => ("PostgreSQL", "show server_version"),
             Dialect::My => ("MySQL", "select version()"),
             Dialect::Lite => ("SQLite", "select sqlite_version()"),
@@ -560,7 +574,7 @@ impl Conn {
     /// MySQL switches in place; Postgres cannot change database within a session, so the caller reconnects.
     pub async fn use_database(&mut self, db: &str) -> Result<()> {
         match self.dialect() {
-            Dialect::Click | Dialect::Ora | Dialect::Bq => self.driver.use_database(db).await,
+            Dialect::Click | Dialect::Ora | Dialect::Bq | Dialect::Ath => self.driver.use_database(db).await,
             Dialect::My | Dialect::Mssql | Dialect::Snow => {
                 let sql = format!("use {}", self.ident(db));
                 self.query(&sql).await.map(|_| ())
@@ -596,12 +610,18 @@ impl Conn {
         self.driver.describe(table).await
     }
 
+    /// Every table and view of the current database, as [`Conn::describe`] gives one.
+    pub(crate) async fn describe_all(&mut self) -> Result<Vec<serde_json::Value>> {
+        self.driver.describe_all().await
+    }
+
     /// Columns of `table` (`schema.table` for Postgres) in definition order.
     #[expect(clippy::too_many_lines, reason = "one catalog query per engine")]
     pub async fn columns(&mut self, table: &str) -> Result<Vec<Column>> {
         let (sql, params) = match self.dialect() {
             Dialect::Red => return self.red_columns(table).await,
             Dialect::Snow => return self.snow_columns(table).await,
+            Dialect::Ath => return Ok(crate::sql::athena::columns(&self.describe(table).await?)),
             Dialect::Bq => return Ok(crate::sql::driver::bigquery::columns(&self.describe(table).await?)),
             Dialect::Pg => {
                 let (schema, name) = table.split_once('.').unwrap_or(("public", table));
@@ -746,7 +766,9 @@ impl Conn {
                  and dropped = 'NO' and nested = 'NO' and secondary = 'N' \
                  union select view_name from all_views where owner = sys_context('USERENV', 'CURRENT_SCHEMA') order by 1"
             }
-            Dialect::Bq => return Ok(self.driver.list_tables().await?.into_iter().map(|(name, _)| name).collect()),
+            Dialect::Bq | Dialect::Ath => {
+                return Ok(self.driver.list_tables().await?.into_iter().map(|(name, _)| name).collect());
+            }
         };
         let r = self.query(sql).await?;
         Ok(r.rows.into_iter().filter_map(|mut row| row.swap_remove(0)).collect())

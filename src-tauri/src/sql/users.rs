@@ -414,6 +414,7 @@ async fn load(conn: &mut Conn, engine: Engine) -> Result<Accounts> {
         Engine::Oracle => Err(Error::Invalid("Oracle users are managed in a SQL tab: CREATE USER, GRANT")),
         Engine::Bigquery => Err(Error::Invalid("BigQuery access is managed in Google Cloud IAM")),
         Engine::Snowflake => Err(Error::Invalid(crate::sql::snowflake::USERS)),
+        Engine::Athena => Err(Error::Invalid(crate::sql::athena::USERS)),
     }
 }
 
@@ -742,6 +743,7 @@ pub async fn user_privileges(
         Engine::Oracle => Err(Error::Invalid("Oracle users are managed in a SQL tab: CREATE USER, GRANT")),
         Engine::Bigquery => Err(Error::Invalid("BigQuery access is managed in Google Cloud IAM")),
         Engine::Snowflake => Err(Error::Invalid(crate::sql::snowflake::USERS)),
+        Engine::Athena => Err(Error::Invalid(crate::sql::athena::USERS)),
     };
     Ok(grants(live.check(r)?))
 }

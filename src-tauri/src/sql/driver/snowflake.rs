@@ -176,7 +176,7 @@ pub fn from_text(mark: &str, data_type: &str) -> String {
 }
 
 /// `sql` with each `?` outside strings, quoted names and comments replaced by its value as a literal.
-fn written_in(sql: &str, params: &[Option<&str>]) -> String {
+pub(super) fn written_in(d: Dialect, sql: &str, params: &[Option<&str>]) -> String {
     let mut out = String::with_capacity(sql.len());
     let (mut rest, mut params) = (sql, params.iter());
     while let Some(c) = rest.chars().next() {
@@ -185,7 +185,7 @@ fn written_in(sql: &str, params: &[Option<&str>]) -> String {
                 let mut escaped = false;
                 let close = rest[1..].find(|x: char| {
                     let closes = x == c && !escaped;
-                    escaped = x == '\\' && c == '\'' && !escaped;
+                    escaped = x == '\\' && c == '\'' && !escaped && d == Dialect::Snow;
                     closes
                 });
                 close.map_or(rest.len(), |n| n + 2) // a doubled quote reads as two strings in a row
@@ -193,7 +193,7 @@ fn written_in(sql: &str, params: &[Option<&str>]) -> String {
             '-' if rest.starts_with("--") => rest.find('\n').unwrap_or(rest.len()),
             '/' if rest.starts_with("/*") => rest.find("*/").map_or(rest.len(), |n| n + 2),
             '?' => {
-                out += &params.next().copied().flatten().map_or_else(|| "NULL".into(), |v| Dialect::Snow.literal(v));
+                out += &params.next().copied().flatten().map_or_else(|| "NULL".into(), |v| d.literal(v));
                 rest = &rest[1..];
                 continue;
             }
@@ -541,7 +541,7 @@ impl Snowflake {
                 "select" | "with" | "show" | "desc" | "describe" => {}
                 "use" => return Err(Error::Invalid("commit or roll back before USE")),
                 _ => {
-                    queue.push(written_in(sql, params));
+                    queue.push(written_in(Dialect::Snow, sql, params));
                     return Ok(Some(0));
                 }
             }
@@ -580,7 +580,7 @@ impl Snowflake {
     }
 
     async fn show(&mut self, answer: Value, out: &mut Results, stop: Pin<&mut Notified<'_>>) -> Result<()> {
-        let mut found = Found { out, began: false };
+        let mut found = Found::new(out);
         let shared = std::sync::Mutex::new(&mut found);
         let lock = || shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let n = self.read(answer, &mut |names| lock().columns(names), &mut |row| lock().row(row), stop).await?;
@@ -590,21 +590,25 @@ impl Snowflake {
 }
 
 /// One statement's result on its way into the run's results.
-struct Found<'a> {
+pub(super) struct Found<'a> {
     out: &'a mut Results,
     began: bool,
 }
 
-impl Found<'_> {
+impl<'a> Found<'a> {
+    pub(super) fn new(out: &'a mut Results) -> Self {
+        Found { out, began: false }
+    }
+
     #[expect(clippy::unnecessary_wraps, reason = "the shape the reader calls")]
-    fn columns(&mut self, names: Vec<String>) -> Result<()> {
+    pub(super) fn columns(&mut self, names: Vec<String>) -> Result<()> {
         self.began = true;
         self.out.begin(names);
         Ok(())
     }
 
     #[expect(clippy::unnecessary_wraps, reason = "the shape the reader calls")]
-    fn row(&mut self, row: Vec<Option<String>>) -> Result<bool> {
+    pub(super) fn row(&mut self, row: Vec<Option<String>>) -> Result<bool> {
         let keep = self.out.keep();
         if keep {
             self.out.push(row);
@@ -612,7 +616,7 @@ impl Found<'_> {
         Ok(keep)
     }
 
-    fn end(self, changed: Option<u64>) {
+    pub(super) fn end(self, changed: Option<u64>) {
         if !self.began {
             self.out.begin(vec![]);
         }
@@ -639,7 +643,7 @@ impl Driver for Snowflake {
             return self.together(&statements, out).await;
         }
         for statement in &statements {
-            let mut found = Found { out: &mut *out, began: false };
+            let mut found = Found::new(&mut *out);
             let shared = std::sync::Mutex::new(&mut found);
             let lock = || shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             let n = self.one(statement, &[], &mut |names| lock().columns(names), &mut |row| lock().row(row)).await?;
@@ -702,7 +706,7 @@ impl Driver for Snowflake {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::{Snowflake, account, cell, claims, needs_session, transaction_word, typed_name, written_in};
     use crate::connect::tls::Tls;
     use crate::error::Error;
@@ -747,7 +751,7 @@ mod tests {
     fn written_in_should_leave_question_marks_in_text_alone() {
         let sql = "update t set \"a?\" = ?, b = 'it''s \\'?' -- ?\n/* ? */ where c = ? and d = ?";
         assert_eq!(
-            written_in(sql, &[Some("o'k\\"), None, Some("?")]),
+            written_in(crate::sql::db::Dialect::Snow, sql, &[Some("o'k\\"), None, Some("?")]),
             "update t set \"a?\" = 'o''k\\\\', b = 'it''s \\'?' -- ?\n/* ? */ where c = NULL and d = '?'"
         );
     }
@@ -787,10 +791,10 @@ mod tests {
         assert_eq!(cell("text", &Value::Null), None);
     }
 
-    type Seen = Arc<Mutex<Vec<(String, Value)>>>;
+    pub type Seen = Arc<Mutex<Vec<(String, Value)>>>;
 
     /// A stand-in for the API on a local port: `answer` gets the method, path and body. Returns what it was sent.
-    fn serve(answer: impl Fn(&str, &Value) -> (u16, Vec<u8>) + Send + 'static) -> (u16, Seen) {
+    pub fn serve(answer: impl Fn(&str, &Value) -> (u16, Vec<u8>) + Send + 'static) -> (u16, Seen) {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let seen = Seen::default();

@@ -26,9 +26,20 @@ export type Saved = {
   needs_credentials?: boolean;
 };
 export type Address = { host: string; port: string; user: string; database: string };
-/** What only some engines' forms have: MongoDB's SRV switch and its connection string options, and Snowflake's
- *  warehouse and role. */
-export type Extra = { srv?: boolean; query?: string; warehouse?: string; role?: string };
+/** What only some engines' forms have: MongoDB's SRV switch and its connection string options, Snowflake's
+ *  warehouse and role, and Athena's AWS profile, workgroup and place for results in S3. */
+export type Extra = {
+  srv?: boolean; query?: string; warehouse?: string; role?: string; profile?: string; workgroup?: string; output?: string;
+};
+/** The extras an engine keeps in its URL's query. */
+export const QUERY_FIELDS: Record<string, ("warehouse" | "role" | "profile" | "workgroup" | "output")[]> = {
+  snowflake: ["warehouse", "role"], athena: ["profile", "workgroup", "output"],
+};
+/** Those of `value` that are filled in, as the end of a URL. */
+export function extraQuery(kind: string, value: (k: string) => string | null | undefined) {
+  const query = QUERY_FIELDS[kind].filter((k) => value(k)).map((k) => `${k}=${encodeURIComponent(value(k)!)}`).join("&");
+  return query && `?${query}`;
+}
 export type Engine = {
   /** The picker entry: the kind, or the flavor for a Postgres-compatible server. */
   id: string;
@@ -73,6 +84,8 @@ export const ENGINES: Engine[] = [
     defaults: { host: "bigquery.googleapis.com", port: "", user: "", database: "" } },
   { id: "snowflake", kind: "snowflake", label: "Snowflake", mono: "Sf", color: "var(--blue)",
     defaults: { host: "", port: "", user: "", database: "" } },
+  { id: "athena", kind: "athena", label: "Amazon Athena", mono: "At", color: "var(--accent)",
+    defaults: { host: "us-east-1", port: "", user: "", database: "" } },
   { id: "libsql", kind: "libsql", label: "libSQL / Turso", mono: "Ls", color: "var(--ok)",
     defaults: { host: "127.0.0.1", port: "", user: "", database: "" } },
   { id: "d1", kind: "d1", label: "Cloudflare D1", mono: "D1", color: "var(--orange)",
@@ -98,15 +111,16 @@ export const isFile = (kind: string) => kind === "sqlite" || kind === "duckdb";
 // Postgres's pg_dump leaves out how Greenplum distributes a table; Greenplum's own tools keep it.
 // SQL Server and ClickHouse back up with their own statements.
 // Snowflake keeps its own history, and has no dump tool.
+// Athena's tables are files in S3.
 // libSQL and D1 have their own (turso db shell .dump, wrangler d1 export).
 export const dumps = (c: Saved) =>
-  !c.flavor && !["duckdb", "mssql", "clickhouse", "oracle", "bigquery", "snowflake", "libsql", "d1", "dynamodb", "elasticsearch", "cassandra"].includes(c.kind);
+  !c.flavor && !["duckdb", "mssql", "clickhouse", "oracle", "bigquery", "snowflake", "athena", "libsql", "d1", "dynamodb", "elasticsearch", "cassandra"].includes(c.kind);
 /** Engines whose databases can be synced to another server: the same tools, on servers that aren't files. */
 export const syncs = (c: Saved) => dumps(c) && ["postgres", "mysql", "mariadb"].includes(c.kind);
 export const managesUsers = (c: Saved) =>
-  !isFile(c.kind) && c.flavor !== "cockroach" && c.flavor !== "redshift" && !["mssql", "clickhouse", "oracle", "bigquery", "snowflake", "libsql", "d1", "mongodb", "dynamodb", "elasticsearch", "cassandra"].includes(c.kind);
+  !isFile(c.kind) && c.flavor !== "cockroach" && c.flavor !== "redshift" && !["mssql", "clickhouse", "oracle", "bigquery", "snowflake", "athena", "libsql", "d1", "mongodb", "dynamodb", "elasticsearch", "cassandra"].includes(c.kind);
 /** Engines with sessions to list and stop. */
-export const hasProcesses = (c: Saved) => !isFile(c.kind) && !["snowflake", "libsql", "d1", "dynamodb", "elasticsearch", "cassandra"].includes(c.kind);
+export const hasProcesses = (c: Saved) => !isFile(c.kind) && !["snowflake", "athena", "libsql", "d1", "dynamodb", "elasticsearch", "cassandra"].includes(c.kind);
 
 /** How the connection form differs for engines whose fields mean something else (`data-f` names the field), by kind or
  *  flavor. */
@@ -137,6 +151,14 @@ export const FORM_SHAPES: Record<string, { hide: string[]; label?: Record<string
     placeholder: {
       host: "myorg-myaccount", user: "Needed with a private key", database: "Optional: MY_DB, or MY_DB/MY_SCHEMA",
       password: "Paste an access token, or an RSA private key (PEM)",
+    },
+  },
+  athena: {
+    hide: ["port"],
+    label: { host: "Region", user: "Access key ID", password: "Secret access key" },
+    placeholder: {
+      host: "us-east-1", user: "Leave empty to use an AWS profile", password: "Not needed with an AWS profile",
+      database: "Optional, choose one after connecting",
     },
   },
   bigquery: {
@@ -226,9 +248,13 @@ export function networkUrl(id: string, a: Address, extra: Extra = {}) {
   }
   if (kind === "snowflake") {
     if (!host) throw "Enter the account identifier, such as myorg-myaccount.";
-    const query = (["warehouse", "role"] as const).filter((k) => extra[k]).map((k) => `${k}=${encodeURIComponent(extra[k]!)}`).join("&");
     const path = db.split("/").map((p) => "/" + encodeURIComponent(p)).join("");
-    return `snowflake://${userPart}${host}${port ? ":" + port : ""}${db ? path : ""}${query ? "?" + query : ""}`;
+    return `snowflake://${userPart}${host}${port ? ":" + port : ""}${db ? path : ""}${extraQuery(kind, (k) => extra[k as keyof Extra] as string)}`;
+  }
+  if (kind === "athena") {
+    if (!user && !extra.profile) throw "Enter an access key ID, or the name of an AWS profile.";
+    if (extra.output && !/^s3:\/\/./.test(extra.output)) throw "Query results go to an S3 address, such as s3://my-bucket/results/.";
+    return `athena://${userPart}${host}${port ? ":" + port : ""}${db ? "/" + encodeURIComponent(db) : ""}${extraQuery(kind, (k) => extra[k as keyof Extra] as string)}`;
   }
   if (kind === "libsql") {
     if (!host) throw "Enter the server's host, such as my-db-org.turso.io.";
@@ -259,7 +285,7 @@ export function addressOf(url: string, d: Address, kind = ""): Address & Extra {
     port: pick("port", u.port),
     user: pick("user", decodeURIComponent(kind === "d1" ? u.hostname : u.username)),
     database: pick("database", kind === "dynamodb" ? u.searchParams.get("region") ?? "" : decodeURIComponent(u.pathname.slice(1))),
-    ...(kind === "snowflake" ? { warehouse: u.searchParams.get("warehouse") ?? "", role: u.searchParams.get("role") ?? "" } : {}),
+    ...Object.fromEntries((QUERY_FIELDS[kind] ?? []).map((k) => [k, u.searchParams.get(k) ?? ""])),
   };
 }
 

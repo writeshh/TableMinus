@@ -7,14 +7,14 @@ import { HighlightStyle, indentUnit, syntaxHighlighting } from "@codemirror/lang
 import { MSSQL, MariaSQL, MySQL, PLSQL, PostgreSQL, SQLite, StandardSQL, sql } from "@codemirror/lang-sql";
 import { highlightCode, tags as t } from "@lezer/highlight";
 import { homeSchema, sqlKind, statementAt, splitStatements, type Dialect, type Statement } from "./statements";
-import { bigquery, clickhouse, formatDialect, mariadb, mysql, plsql, postgresql, snowflake, sqlite, transactsql } from "sql-formatter";
+import { bigquery, clickhouse, formatDialect, mariadb, mysql, plsql, postgresql, snowflake, sqlite, transactsql, trino } from "sql-formatter";
 import { byLine, transformText, type Transform } from "./transforms";
 
 // DuckDB's SQL follows PostgreSQL's, so it borrows its highlighting and formatting.
-const FORMAT_DIALECTS = { postgres: postgresql, mysql, mariadb, sqlite, duckdb: postgresql, mssql: transactsql, clickhouse, oracle: plsql, bigquery, snowflake } as const;
+const FORMAT_DIALECTS = { postgres: postgresql, mysql, mariadb, sqlite, duckdb: postgresql, mssql: transactsql, clickhouse, oracle: plsql, bigquery, snowflake, athena: trino } as const;
 export type FormatStyle = "standard" | "tabularLeft" | "tabularRight";
 
-const DIALECTS = { postgres: PostgreSQL, mysql: MySQL, mariadb: MariaSQL, sqlite: SQLite, duckdb: PostgreSQL, mssql: MSSQL, clickhouse: StandardSQL, oracle: PLSQL, bigquery: StandardSQL, snowflake: StandardSQL } as const;
+const DIALECTS = { postgres: PostgreSQL, mysql: MySQL, mariadb: MariaSQL, sqlite: SQLite, duckdb: PostgreSQL, mssql: MSSQL, clickhouse: StandardSQL, oracle: PLSQL, bigquery: StandardSQL, snowflake: StandardSQL, athena: StandardSQL } as const;
 
 // Colours are CSS variables (see styles.css) so they follow the app's light/dark theme.
 const highlight = HighlightStyle.define([
