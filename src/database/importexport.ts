@@ -118,7 +118,7 @@ async function startJob(ctx: Ctx, label: string, cmd: string, args: Record<strin
 // ---------- Export ----------
 
 type ExportPrefs = {
-  format: "csv" | "json" | "sql"; delimiter: string; crlf: boolean; header: boolean; quoteAll: boolean; nullEmpty: boolean;
+  format: "csv" | "json" | "sql" | "xlsx"; delimiter: string; crlf: boolean; header: boolean; quoteAll: boolean; nullEmpty: boolean;
   quote: string; decimal: string;
   structure: boolean; drop: boolean; content: boolean; gzip: boolean; pattern: string;
 };
@@ -194,8 +194,8 @@ export function exportDialog(ctx: Ctx, source: ExportSource) {
   if (source.kind === "rows") d.append(labelled("Rows", rows));
 
   const format = el("select", {}, option("csv", "CSV", p.format === "csv"), option("json", "JSON", p.format === "json"),
-    ...(docs ? [] : [option("sql", "SQL", p.format === "sql")]));
-  if (!format.value) format.value = "csv"; // SQL was last used, and documents have none
+    ...(docs ? [] : [option("sql", "SQL", p.format === "sql"), option("xlsx", "Excel (.xlsx)", p.format === "xlsx")]));
+  if (!format.value) format.value = "csv"; // SQL or Excel was last used, and documents have neither
   const delimiter = delimiterPick(p.delimiter);
   const lineBreak = lineBreakPick(p.crlf);
   const header = check("Field names in the first row", p.header);
@@ -216,7 +216,7 @@ export function exportDialog(ctx: Ctx, source: ExportSource) {
   const pattern = el("input", { value: p.pattern, spellcheck: false });
   const status = el("p", { className: "status" });
   const jsonHint = el("p", { className: "hint", textContent: "An array of the documents as Extended JSON, which mongoimport --jsonArray reads." });
-  const showOpts = () => ((csvBox.hidden = format.value !== "csv"), (sqlBox.hidden = format.value !== "sql"), (jsonHint.hidden = !docs || format.value !== "json"));
+  const showOpts = () => ((csvBox.hidden = format.value !== "csv"), (sqlBox.hidden = format.value !== "sql"), (jsonHint.hidden = !docs || format.value !== "json"), (gzip.label.hidden = format.value === "xlsx"));
   format.onchange = showOpts;
   showOpts();
 
@@ -243,7 +243,8 @@ export function exportDialog(ctx: Ctx, source: ExportSource) {
     writePref(PREFS_KEY, prefs);
     const dir = await openDialog({ directory: true, title: "Export into folder" });
     if (typeof dir !== "string") return;
-    const ext = prefs.format + (prefs.gzip ? ".gz" : "");
+    const zip = prefs.gzip && prefs.format !== "xlsx"; // a workbook is compressed already
+    const ext = prefs.format + (zip ? ".gz" : "");
     const now = new Date();
     const path = (table: string) => `${dir}/${fileName(prefs.pattern, { connection: connName(ctx.conn), database: ctx.database, table, now }, ext)}`;
     const items =
@@ -253,7 +254,7 @@ export function exportDialog(ctx: Ctx, source: ExportSource) {
     const fmtOpts =
       prefs.format === "csv" ? { csv: { delimiter: prefs.delimiter, quote_all: prefs.quoteAll, crlf: prefs.crlf, header: prefs.header, null_empty: prefs.nullEmpty, quote: prefs.quote, decimal: prefs.decimal } }
       : prefs.format === "sql" ? { sql: { structure: prefs.structure, drop: prefs.drop, content: prefs.content } }
-      : "json";
+      : prefs.format;
     d.close();
     const label = source.kind !== "tables" ? what : tables.length === 1 ? tables[0] : `${tables.length} tables`;
     const paths = items.map((i) => i.path);
@@ -263,9 +264,9 @@ export function exportDialog(ctx: Ctx, source: ExportSource) {
     };
     if (docs) {
       const files = tables.map((t) => ({ path: path(t), collection: t }));
-      return void startJob(ctx, `Export ${label}`, "start_mongo_export", { export: { items: files, format: fmtOpts, gzip: prefs.gzip } }, reveal, paths);
+      return void startJob(ctx, `Export ${label}`, "start_mongo_export", { export: { items: files, format: fmtOpts, gzip: zip } }, reveal, paths);
     }
-    startJob(ctx, `Export ${label}`, "start_export", { export: { items, format: fmtOpts, gzip: prefs.gzip } }, reveal, paths);
+    startJob(ctx, `Export ${label}`, "start_export", { export: { items, format: fmtOpts, gzip: zip } }, reveal, paths);
   };
   d.showModal();
 }

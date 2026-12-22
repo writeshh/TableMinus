@@ -62,6 +62,9 @@ pub enum Error {
     /// SQLite's table rebuild couldn't read the table's CREATE statement, or SQL typed for it.
     #[error("can't rebuild the table: {0}")]
     Rebuild(String),
+    /// Data an Excel sheet can't hold.
+    #[error("Excel: {0}")]
+    Excel(String),
     #[error("git: {0}")]
     Git(String),
     /// The Redis server's error, or a reply TableMinus won't read.

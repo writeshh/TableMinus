@@ -12,6 +12,8 @@ version in `src-tauri/tauri.conf.json`.
 - New: a connection can get its password from a shell command, for short-lived tokens such as those of
   `aws rds generate-db-auth-token`. Choose "From a command" beside the password. The command runs again for each new
   sign-in: a connect, a reconnect, a backup, an import or an export. Its output is never saved.
+- New: export tables and query results to Excel (`.xlsx`). Numbers are numbers in the sheet, except where Excel would
+  change them: values with leading zeros or more than 15 digits, and text columns, stay text. Dates are text too.
 - Changed: startup scripts find tools installed with Homebrew (`/opt/homebrew/bin`, `/usr/local/bin`) when the app
   starts from the Dock.
 - Fixed: the matched letters in Open Anything were spaced apart.

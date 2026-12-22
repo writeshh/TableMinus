@@ -1,4 +1,4 @@
-//! Export: a table, a filtered result, one page or a query's result, streamed to CSV, JSON or SQL files.
+//! Export: a table, a filtered result, one page or a query's result, streamed to CSV, JSON, SQL or Excel files.
 //! Rows go from the database to the file as they arrive; each file is written under a temporary name and renamed
 //! into place only once it is complete.
 
@@ -6,6 +6,7 @@ use crate::error::{Error, Result};
 use crate::sql::browse::{Browse, Combine, MAX_PAGE};
 use crate::sql::db::{Conn, Dialect, RowSink, quote_ident};
 use crate::transfer::jobs::{Job, Progress};
+use crate::transfer::xlsx::{self, Kind, Workbook};
 use serde::Deserialize;
 use std::fmt::Write as _;
 use std::fs::File;
@@ -52,6 +53,8 @@ pub enum Format {
     /// An array of objects, every value a string or null.
     Json,
     Sql(Sql),
+    /// An Excel workbook with the column names in its first row.
+    Xlsx,
 }
 
 #[derive(Debug, Deserialize)]
@@ -134,6 +137,9 @@ pub async fn run(conn: &mut Conn, export: &Export, job: &Job) -> Result<u64> {
     if let Format::Csv(o) = &export.format {
         o.check()?;
     }
+    if export.gzip && matches!(export.format, Format::Xlsx) {
+        return Err(Error::Invalid("an Excel file is compressed already"));
+    }
     let mut rows = 0;
     for (i, item) in export.items.iter().enumerate() {
         let progress = Progress { item: i, items: export.items.len(), rows, ..Progress::default() };
@@ -200,18 +206,38 @@ async fn write_item(conn: &mut Conn, export: &Export, item: &Item, job: &Job, pr
             head += "\n";
         }
     }
+    let mut types = vec![];
+    if matches!(export.format, Format::Xlsx) {
+        xlsx::check_rows(plan.total.unwrap_or(0))?; // before the rows are read, when their number is known
+        if let Some(table) = &plan.table {
+            types = conn.columns(table).await?.into_iter().map(|c| (c.name, Kind::of(&c.data_type))).collect();
+        }
+    }
     let content = !matches!(&export.format, Format::Sql(o) if !o.content);
 
     let tmp = temp_path(&item.path);
     let written = async {
         let file = File::create(&tmp)?;
         let buf = BufWriter::new(file);
-        let out = if export.gzip {
+        let out = if matches!(export.format, Format::Xlsx) {
+            Out::Xlsx(Box::new(Workbook::new(buf)?))
+        } else if export.gzip {
             Out::Gzip(flate2::write::GzEncoder::new(buf, flate2::Compression::default()))
         } else {
             Out::Plain(buf)
         };
-        let mut w = Writer { out, format: &export.format, mysql, target, keys: vec![], rows: 0, job, progress };
+        let mut w = Writer {
+            out,
+            format: &export.format,
+            mysql,
+            target,
+            keys: vec![],
+            types,
+            kinds: vec![],
+            rows: 0,
+            job,
+            progress,
+        };
         w.progress.total = plan.total;
         w.out.write_all(head.as_bytes())?;
         if content {
@@ -300,10 +326,11 @@ async fn structure(conn: &mut Conn, table: &str) -> Result<String> {
     }
 }
 
-/// The file being written: plain or gzip.
+/// The file being written: plain, gzip or an Excel workbook.
 pub(crate) enum Out {
     Plain(BufWriter<File>),
     Gzip(flate2::write::GzEncoder<BufWriter<File>>),
+    Xlsx(Box<Workbook>),
 }
 
 impl Write for Out {
@@ -311,6 +338,7 @@ impl Write for Out {
         match self {
             Out::Plain(w) => w.write(buf),
             Out::Gzip(w) => w.write(buf),
+            Out::Xlsx(w) => w.write(buf),
         }
     }
 
@@ -318,16 +346,18 @@ impl Write for Out {
         match self {
             Out::Plain(w) => w.flush(),
             Out::Gzip(w) => w.flush(),
+            Out::Xlsx(w) => w.flush(),
         }
     }
 }
 
 impl Out {
-    /// Ends the gzip stream and gets everything onto the disk, so a rename afterwards publishes a whole file.
+    /// Ends the gzip stream or the workbook, and gets everything onto the disk, so a rename afterwards publishes a whole file.
     pub(crate) fn finish(self) -> std::io::Result<()> {
         let buf = match self {
             Out::Plain(w) => w,
             Out::Gzip(w) => w.finish()?,
+            Out::Xlsx(w) => w.finish()?,
         };
         buf.into_inner().map_err(std::io::IntoInnerError::into_error)?.sync_all()
     }
@@ -342,6 +372,9 @@ struct Writer<'a> {
     target: String,
     /// JSON: the column names, quoted.
     keys: Vec<String>,
+    /// Excel: the table's column types by name (none for a query), then the kind of each exported column.
+    types: Vec<(String, Kind)>,
+    kinds: Vec<Kind>,
     rows: u64,
     job: &'a Job,
     progress: Progress,
@@ -362,6 +395,12 @@ impl RowSink for Writer<'_> {
             Format::Sql(_) => {
                 let cols: Vec<String> = names.iter().map(|n| quote_ident(self.mysql, n)).collect();
                 self.target = format!("insert into {} ({}) values", self.target, cols.join(", "));
+            }
+            Format::Xlsx => {
+                let kind = |n: &String| self.types.iter().find(|(name, _)| name == n).map_or(Kind::Unknown, |t| t.1);
+                self.kinds = names.iter().map(kind).collect();
+                let as_text = vec![Kind::Text; names.len()];
+                self.out.write_all(xlsx::row(1, names.iter().map(|n| Some(n.as_str())), &as_text)?.as_bytes())?;
             }
         }
         Ok(())
@@ -393,6 +432,11 @@ impl RowSink for Writer<'_> {
                 }
                 let values: Vec<String> = row.iter().map(|v| literal(self.mysql, v.as_deref())).collect();
                 write!(self.out, "({})", values.join(", "))?;
+            }
+            Format::Xlsx => {
+                xlsx::check_rows(self.rows + 1)?;
+                let xml = xlsx::row(self.rows + 2, row.iter().map(Option::as_deref), &self.kinds)?;
+                self.out.write_all(xml.as_bytes())?;
             }
         }
         self.rows += 1;
@@ -583,6 +627,8 @@ mod tests {
         let rows = r#"{"items":[{"path":"/x/p.json","source":{"rows":{"request":{"table":"people","filters":[],
             "combine":"and","sort":[],"limit":300,"offset":0,"count":false},"page":true}}}],"format":"json","gzip":true}"#;
         assert!(serde_json::from_str::<Export>(rows).unwrap().gzip);
+        let excel = r#"{"items":[{"path":"/x/p.xlsx","source":{"table":"people"}}],"format":"xlsx","gzip":false}"#;
+        assert!(matches!(serde_json::from_str::<Export>(excel).unwrap().format, Format::Xlsx));
         let query = r#"{"items":[{"path":"/x/q.csv","source":{"query":{"sql":"select 1","table":"t"}}}],
             "format":{"csv":{"delimiter":"\t","quote_all":false,"crlf":true,"header":true,"null_empty":true}},"gzip":false}"#;
         assert!(matches!(
@@ -653,6 +699,42 @@ mod tests {
             )
             .unwrap();
             assert!(text.starts_with("id,name,note\n1,Ada,"), "{text}");
+        });
+    }
+
+    /// `unzip` checks the container and its checksums; the sheet is compared as text.
+    #[test]
+    fn excel_export_should_be_a_zip_with_the_rows_in_a_sheet() {
+        tauri::async_runtime::block_on(async {
+            let mut c = people().await;
+            c.query("create table codes(code text, n int); insert into codes values ('12', 12), (null, 3)")
+                .await
+                .unwrap();
+            let path = dir("xlsx").join("codes.xlsx");
+            assert_eq!(export_one(&mut c, Source::Table("codes".into()), Format::Xlsx, false, &path).await, 2);
+            let unzip = |args: &[&str], file: &str| {
+                let mut cmd = std::process::Command::new("unzip");
+                cmd.args(args).arg(&path);
+                if !file.is_empty() {
+                    cmd.arg(file);
+                }
+                let out = cmd.output().unwrap();
+                assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+                String::from_utf8(out.stdout).unwrap()
+            };
+            assert!(unzip(&["-t"], "").contains("No errors detected"));
+            let sheet = unzip(&["-p"], "xl/worksheets/sheet1.xml");
+            let text = |at: &str, v: &str| {
+                format!("<c r=\"{at}\" t=\"inlineStr\"><is><t xml:space=\"preserve\">{v}</t></is></c>")
+            };
+            let rows = format!(
+                "<sheetData><row r=\"1\">{}{}</row><row r=\"2\">{}<c r=\"B2\"><v>12</v></c></row>\
+                 <row r=\"3\"><c r=\"B3\"><v>3</v></c></row></sheetData></worksheet>",
+                text("A1", "code"),
+                text("B1", "n"),
+                text("A2", "12"),
+            );
+            assert!(sheet.ends_with(&rows), "{sheet}");
         });
     }
 
