@@ -55,8 +55,10 @@ test("networkUrl refuses a Redis database that isn't a number", () => {
   assert.throws(() => networkUrl("redis", { ...blank, database: "cache" }), /Redis database is a number/);
 });
 
-test("networkUrl takes CockroachDB's defaults and writes a Postgres URL", () => {
+test("networkUrl takes the defaults of CockroachDB, Redshift and Greenplum and writes a Postgres URL", () => {
   assert.equal(networkUrl("cockroach", blank), "postgres://root@127.0.0.1:26257");
+  assert.equal(networkUrl("redshift", blank), "postgres://awsuser@127.0.0.1:5439/dev");
+  assert.equal(networkUrl("greenplum", blank), "postgres://gpadmin@127.0.0.1:5432");
 });
 
 test("networkUrl builds each engine's own URL shape", () => {
@@ -101,6 +103,8 @@ test("engineId is the flavor when there is one, and the capability checks follow
   assert.equal(engineId({ ...base, flavor: "cockroach" }), "cockroach");
   assert.ok(dumps(base) && managesUsers(base) && hasProcesses(base));
   assert.ok(!dumps({ ...base, flavor: "cockroach" }) && !managesUsers({ ...base, flavor: "cockroach" }));
+  assert.ok(!dumps({ ...base, flavor: "redshift" }) && !managesUsers({ ...base, flavor: "redshift" }));
+  assert.ok(!dumps({ ...base, flavor: "greenplum" }) && managesUsers({ ...base, flavor: "greenplum" }));
   assert.ok(dumps({ ...base, kind: "mongodb" }) && hasProcesses({ ...base, kind: "mongodb" }) && !managesUsers({ ...base, kind: "mongodb" }),
     "mongodump and currentOp, no user management");
   assert.ok(!dumps({ ...base, kind: "cassandra" }) && !hasProcesses({ ...base, kind: "cassandra" }));

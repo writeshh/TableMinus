@@ -22,7 +22,7 @@ pub enum ItemKind {
 }
 
 impl ItemKind {
-    fn parse(s: &str) -> Option<Self> {
+    pub(crate) fn parse(s: &str) -> Option<Self> {
         Some(match s {
             "schema" => Self::Schema,
             "view" => Self::View,
@@ -62,9 +62,13 @@ pub struct Overview {
     pub created: Option<String>,
 }
 
-/// Leaves out Postgres's own schemas (and `CockroachDB`'s `crdb_internal`) unless the connection shows system schemas.
+/// Leaves out Postgres's own schemas (and `CockroachDB`'s `crdb_internal` and Greenplum's `gp_toolkit`) unless the connection shows system schemas.
 fn pg_user_schemas(system: bool) -> &'static str {
-    if system { "true" } else { "n.nspname !~ '^pg_' and n.nspname not in ('information_schema', 'crdb_internal')" }
+    if system {
+        "true"
+    } else {
+        "n.nspname !~ '^pg_' and n.nspname not in ('information_schema', 'crdb_internal', 'gp_toolkit')"
+    }
 }
 
 impl Conn {
@@ -73,6 +77,7 @@ impl Conn {
     pub async fn items(&mut self, system: bool) -> Result<Vec<Item>> {
         let sql = match self.dialect() {
             Dialect::Bq => return self.bq_items().await,
+            Dialect::Red => return self.red_items(system).await,
             Dialect::Pg => {
                 let user = pg_user_schemas(system);
                 let not_extension = "not exists (select 1 from pg_depend d where d.objid = {oid} and d.deptype = 'e')";
@@ -188,7 +193,7 @@ impl Conn {
             wkt: false,
         };
         let s = self.select(&req).await?;
-        let count = if self.dialect() == Dialect::Pg { "count(*)::text" } else { "count(*)" };
+        let count = if matches!(self.dialect(), Dialect::Pg | Dialect::Red) { "count(*)::text" } else { "count(*)" };
         let sql = format!("select {count} from ({}) found", s.page(self.dialect(), SEARCH_CAP, 0));
         let r = self.fetch_with(&sql, &s.bound()).await?;
         Ok(r.first().and_then(|row| row.first().cloned().flatten()).and_then(|n| n.parse().ok()).unwrap_or(0))
@@ -197,6 +202,7 @@ impl Conn {
     /// Rows, size on disk and creation time of a table or view, as far as the engine keeps them.
     pub async fn overview(&mut self, table: &str) -> Result<Overview> {
         match self.dialect() {
+            Dialect::Red => Ok(self.red_overview(table).await),
             Dialect::Pg => {
                 let (schema, name) = table.split_once('.').unwrap_or(("public", table));
                 let r = self

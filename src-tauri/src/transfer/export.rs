@@ -289,7 +289,7 @@ async fn structure(conn: &mut Conn, table: &str) -> Result<String> {
             Ok(format!("{};\n", sql.ok_or(Error::Invalid("no such table"))?))
         }
         // SQL Server and DuckDB have the statement written (SQL Server) or kept (DuckDB), with the indexes, by `ddl`.
-        Dialect::Duck | Dialect::Mssql | Dialect::Click | Dialect::Ora | Dialect::Bq => {
+        Dialect::Red | Dialect::Duck | Dialect::Mssql | Dialect::Click | Dialect::Ora | Dialect::Bq => {
             Ok(format!("{}\n", conn.ddl(table).await?))
         }
         // ponytail: Postgres has no SHOW CREATE TABLE, so this is rebuilt from the columns: types, NOT NULL,

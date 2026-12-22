@@ -301,6 +301,7 @@ impl Conn {
     pub async fn structure(&mut self, table: &str) -> Result<Structure> {
         let s = match self.dialect() {
             Dialect::Pg => self.pg_structure(table).await?,
+            Dialect::Red => self.red_structure(table).await?,
             Dialect::My => self.my_structure(table).await?,
             Dialect::Lite => self.lite_structure(table).await?,
             Dialect::Duck => self.duck_structure(table).await?,

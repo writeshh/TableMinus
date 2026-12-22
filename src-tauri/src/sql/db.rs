@@ -11,7 +11,7 @@ use crate::sql::driver::libsql::Libsql;
 use crate::sql::driver::mssql::SqlServer;
 use crate::sql::driver::mysql::Mysql;
 use crate::sql::driver::oracle::Oracle;
-use crate::sql::driver::postgres::{Postgres, cockroach_version};
+use crate::sql::driver::postgres::{Postgres, compatible_version};
 use crate::sql::driver::sqlite::Sqlite;
 use crate::sql::driver::{Driver, Results};
 use secrecy::SecretString;
@@ -158,6 +158,8 @@ pub struct QueryResult {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Dialect {
     Pg,
+    /// Amazon Redshift, which the Postgres driver recognises from its version.
+    Red,
     My,
     Lite,
     Duck,
@@ -186,7 +188,7 @@ impl Dialect {
     /// `dbo` schemas are left off).
     pub fn table_ident(self, table: &str) -> String {
         match (self, table.split_once('.')) {
-            (Dialect::Pg | Dialect::Duck | Dialect::Mssql, Some((schema, name))) => {
+            (Dialect::Pg | Dialect::Red | Dialect::Duck | Dialect::Mssql, Some((schema, name))) => {
                 format!("{}.{}", self.ident(schema), self.ident(name))
             }
             _ => self.ident(table),
@@ -201,7 +203,8 @@ impl Dialect {
         let quoted = value.replace('\'', "''");
         match self {
             Dialect::Pg => format!("E'{}'", quoted.replace('\\', "\\\\")),
-            Dialect::My => format!("'{}'", quoted.replace('\\', "\\\\")),
+            // Redshift comes from Postgres 8.0, whose plain strings read backslash escapes (QUOTE_LITERAL doubles them).
+            Dialect::My | Dialect::Red => format!("'{}'", quoted.replace('\\', "\\\\")),
             Dialect::Lite | Dialect::Duck | Dialect::Ora => format!("'{quoted}'"),
             // N'…' keeps characters outside the database's code page; a backslash is only a backslash.
             Dialect::Mssql => format!("N'{quoted}'"),
@@ -324,6 +327,8 @@ impl Conn {
     pub async fn tls_cipher(&mut self) -> Result<Option<String>> {
         let cipher = match self.dialect() {
             Dialect::Pg => self.scalar("select cipher from pg_stat_ssl where pid = pg_backend_pid()").await?,
+            // It logs the cipher where only superusers can read it; None would say the session is unencrypted.
+            Dialect::Red => Some("Not reported by Redshift".into()),
             Dialect::My => {
                 let r = self.query("show status like 'Ssl_cipher'").await?;
                 r.rows.into_iter().next().and_then(|mut row| row.pop().flatten())
@@ -389,7 +394,12 @@ impl Conn {
         let sql = match self.dialect() {
             Dialect::Pg => {
                 "select table_schema || '.' || table_name, column_name from information_schema.columns \
-                 where table_schema not in ('pg_catalog', 'information_schema', 'crdb_internal', 'pg_extension') \
+                 where table_schema not in ('pg_catalog', 'information_schema', 'crdb_internal', 'pg_extension', 'gp_toolkit') \
+                 order by table_schema, table_name, ordinal_position"
+            }
+            Dialect::Red => {
+                "select table_schema || '.' || table_name, column_name::text from svv_columns \
+                 where left(table_schema, 3) <> 'pg_' and table_schema <> 'information_schema' \
                  order by table_schema, table_name, ordinal_position"
             }
             Dialect::My => {
@@ -474,7 +484,9 @@ impl Conn {
     /// Databases on the server; empty for SQLite and `DuckDB` (one file, one database).
     pub async fn databases(&mut self) -> Result<Vec<String>> {
         let sql = match self.dialect() {
-            Dialect::Pg => "select datname from pg_database where not datistemplate and datallowconn order by 1",
+            Dialect::Pg | Dialect::Red => {
+                "select datname from pg_database where not datistemplate and datallowconn order by 1"
+            }
             Dialect::My => "select schema_name from information_schema.schemata order by 1",
             Dialect::Mssql => "select name from sys.databases where state = 0 and database_id > 4 order by name",
             Dialect::Click => {
@@ -495,7 +507,7 @@ impl Conn {
     /// The selected database; None when a MySQL connection has none yet.
     pub async fn current_database(&mut self) -> Result<Option<String>> {
         match self.dialect() {
-            Dialect::Pg => self.scalar("select current_database()").await,
+            Dialect::Pg | Dialect::Red => self.scalar("select current_database()").await,
             Dialect::My => self.scalar("select database()").await,
             Dialect::Mssql => self.scalar("select db_name()").await,
             Dialect::Click => self.scalar("select currentDatabase()").await,
@@ -507,15 +519,15 @@ impl Conn {
 
     /// The server's name and version, e.g. "PostgreSQL 17.2", "`CockroachDB` 25.1.0" or "MariaDB 11.4.2".
     pub async fn server_version(&mut self) -> Result<String> {
-        if self.dialect() == Dialect::Pg {
-            // CockroachDB's server_version is the Postgres version it imitates; only version() names it.
-            if let Some(v) = cockroach_version(&self.scalar("select version()").await?.unwrap_or_default()) {
+        if matches!(self.dialect(), Dialect::Pg | Dialect::Red) {
+            // Their server_version is the Postgres version they come from or imitate; only version() names them.
+            if let Some(v) = compatible_version(&self.scalar("select version()").await?.unwrap_or_default()) {
                 return Ok(v);
             }
         }
         let (label, sql) = match self.dialect() {
             Dialect::Bq => return Ok("BigQuery".into()), // a service with no version to ask for
-            Dialect::Pg => ("PostgreSQL", "show server_version"),
+            Dialect::Pg | Dialect::Red => ("PostgreSQL", "show server_version"),
             Dialect::My => ("MySQL", "select version()"),
             Dialect::Lite => ("SQLite", "select sqlite_version()"),
             Dialect::Duck => ("DuckDB", "select version()"),
@@ -548,6 +560,10 @@ impl Conn {
         self.driver.dialect()
     }
 
+    pub(crate) fn greenplum(&self) -> bool {
+        self.driver.greenplum()
+    }
+
     /// A quoted identifier; see [`Dialect::ident`].
     pub(crate) fn ident(&self, name: &str) -> String {
         self.dialect().ident(name)
@@ -571,6 +587,7 @@ impl Conn {
     #[expect(clippy::too_many_lines, reason = "one catalog query per engine")]
     pub async fn columns(&mut self, table: &str) -> Result<Vec<Column>> {
         let (sql, params) = match self.dialect() {
+            Dialect::Red => return self.red_columns(table).await,
             Dialect::Bq => return Ok(crate::sql::driver::bigquery::columns(&self.describe(table).await?)),
             Dialect::Pg => {
                 let (schema, name) = table.split_once('.').unwrap_or(("public", table));
@@ -681,12 +698,13 @@ impl Conn {
     /// `system` adds Postgres's `pg_catalog` and `information_schema` tables.
     pub async fn tables(&mut self, system: bool) -> Result<Vec<String>> {
         let sql = match self.dialect() {
+            Dialect::Red => return self.red_tables(system).await,
             Dialect::Pg if system => {
                 "select table_schema || '.' || table_name from information_schema.tables order by 1"
             }
             Dialect::Pg => {
                 "select table_schema || '.' || table_name from information_schema.tables \
-                 where table_schema not in ('pg_catalog', 'information_schema', 'crdb_internal', 'pg_extension') order by 1"
+                 where table_schema not in ('pg_catalog', 'information_schema', 'crdb_internal', 'pg_extension', 'gp_toolkit') order by 1"
             }
             Dialect::My => {
                 "select table_name from information_schema.tables where table_schema = database() order by 1"

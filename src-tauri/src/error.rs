@@ -169,7 +169,7 @@ pub enum Error {
     #[error("SQLite's ALTER TABLE can't {0}; the table has to be rebuilt")]
     SqliteRebuild(&'static str),
     /// MySQL commits DDL statement by statement, so an error can come after some statements took effect.
-    #[error("{source}\n\nMySQL commits each DDL statement, so these had already run:\n{ran}")]
+    #[error("{source}\n\nThe server commits each of these statements by itself, so these had already run:\n{ran}")]
     DdlPartlyApplied { ran: String, source: Box<Error> },
     /// A MySQL routine was dropped to be replaced, the new definition failed, and the old one is back.
     #[error("{0}\n\nNothing changed: the original definition was put back.")]

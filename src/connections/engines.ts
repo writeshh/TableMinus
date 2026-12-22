@@ -15,11 +15,13 @@ export const OPTIONS_DEFAULT: Options = {
   startup_sql: "", startup_script: "", password_command: "", direct_tls: false, no_channel_binding: false, system_schemas: false,
   socket: "", sni: "", cleartext_auth: false, file_access: false,
 };
+/** The Postgres-compatible servers with a picker entry of their own. */
+export type Flavor = "cockroach" | "redshift" | "greenplum";
 export type Saved = {
   name: string; kind: string; url: string; tag: string; safety: Safety; ssh?: Ssh; tls?: Tls; options?: Options;
   password_mode?: "keychain" | "ask" | "command" | "no_password"; color?: string | null; group?: string;
   /** A Postgres-compatible server it is shown as; it connects as `kind`. */
-  flavor?: "cockroach";
+  flavor?: Flavor;
   /** Found by discovery on a server that refused the default sign-in; cleared by the backend on the first connect. */
   needs_credentials?: boolean;
 };
@@ -30,7 +32,7 @@ export type Engine = {
   /** The picker entry: the kind, or the flavor for a Postgres-compatible server. */
   id: string;
   kind: string;
-  flavor?: "cockroach";
+  flavor?: Flavor;
   label: string;
   mono: string;
   color: string;
@@ -50,6 +52,10 @@ export const ENGINES: Engine[] = [
     defaults: { host: "127.0.0.1", port: "5432", user: "postgres", database: "" } },
   { id: "cockroach", kind: "postgres", flavor: "cockroach", label: "CockroachDB", mono: "Cr", color: "var(--ok)",
     defaults: { host: "127.0.0.1", port: "26257", user: "root", database: "" } },
+  { id: "redshift", kind: "postgres", flavor: "redshift", label: "Amazon Redshift", mono: "Rs", color: "var(--pink)",
+    defaults: { host: "127.0.0.1", port: "5439", user: "awsuser", database: "dev" } },
+  { id: "greenplum", kind: "postgres", flavor: "greenplum", label: "Greenplum", mono: "Gp", color: "var(--ok)",
+    defaults: { host: "127.0.0.1", port: "5432", user: "gpadmin", database: "" } },
   { id: "mysql", kind: "mysql", label: "MySQL", mono: "Ms", color: "var(--orange)",
     defaults: { host: "127.0.0.1", port: "3306", user: "root", database: "" } },
   { id: "mariadb", kind: "mariadb", label: "MariaDB", mono: "Ma", color: "var(--pink)",
@@ -85,17 +91,19 @@ export const engineId = (c: { kind: string; flavor?: string }) => c.flavor ?? c.
 /** SQLite and DuckDB are files: no host, port, user or tunnel. */
 export const isFile = (kind: string) => kind === "sqlite" || kind === "duckdb";
 
-// CockroachDB has no pg_dump or pg_restore, and its roles take other attributes than Postgres's.
+// CockroachDB and Redshift have no pg_dump or pg_restore, and their roles take other attributes than Postgres's.
+// Postgres's pg_dump leaves out how Greenplum distributes a table; Greenplum's own tools keep it.
 // SQL Server and ClickHouse back up with their own statements.
 // libSQL and D1 have their own (turso db shell .dump, wrangler d1 export).
 export const dumps = (c: Saved) =>
-  c.flavor !== "cockroach" && !["duckdb", "mssql", "clickhouse", "oracle", "bigquery", "libsql", "d1", "dynamodb", "elasticsearch", "cassandra"].includes(c.kind);
+  !c.flavor && !["duckdb", "mssql", "clickhouse", "oracle", "bigquery", "libsql", "d1", "dynamodb", "elasticsearch", "cassandra"].includes(c.kind);
 export const managesUsers = (c: Saved) =>
-  !isFile(c.kind) && c.flavor !== "cockroach" && !["mssql", "clickhouse", "oracle", "bigquery", "libsql", "d1", "mongodb", "dynamodb", "elasticsearch", "cassandra"].includes(c.kind);
+  !isFile(c.kind) && c.flavor !== "cockroach" && c.flavor !== "redshift" && !["mssql", "clickhouse", "oracle", "bigquery", "libsql", "d1", "mongodb", "dynamodb", "elasticsearch", "cassandra"].includes(c.kind);
 /** Engines with sessions to list and stop. */
 export const hasProcesses = (c: Saved) => !isFile(c.kind) && !["libsql", "d1", "dynamodb", "elasticsearch", "cassandra"].includes(c.kind);
 
-/** How the connection form differs for engines whose fields mean something else (`data-f` names the field). */
+/** How the connection form differs for engines whose fields mean something else (`data-f` names the field), by kind or
+ *  flavor. */
 export const FORM_SHAPES: Record<string, { hide: string[]; label?: Record<string, string>; placeholder?: Record<string, string> }> = {
   libsql: {
     hide: ["user", "database"],
@@ -108,6 +116,10 @@ export const FORM_SHAPES: Record<string, { hide: string[]; label?: Record<string
     placeholder: {
       host: "dynamodb.us-east-1.amazonaws.com, or localhost for DynamoDB Local", port: "443, or 8000 for DynamoDB Local", database: "us-east-1",
     },
+  },
+  redshift: {
+    hide: [],
+    placeholder: { host: "my-cluster.abc123.eu-north-1.redshift.amazonaws.com", database: "dev" },
   },
   mssql: {
     hide: [],

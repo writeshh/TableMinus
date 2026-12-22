@@ -5,6 +5,7 @@
 import { codeOf, invoke } from "../ipc";
 import { open as openFileDialog, save as saveFileDialog } from "@tauri-apps/plugin-dialog";
 import { el } from "../dom";
+import type { Flavor } from "./engines";
 import { readPref, writePref } from "../shell/prefs";
 import { withVault } from "../shell/vault";
 
@@ -145,14 +146,17 @@ export function manageTags(changed: () => Promise<void>) {
 
 // ---------- Connection URLs ----------
 
-type UrlConn = { kind: string; url: string; name: string; password: string; tls?: string; flavor?: "cockroach" };
+type UrlConn = { kind: string; url: string; name: string; password: string; tls?: string; flavor?: Flavor };
 
 // libpq's sslmode values are TLS_MODES' own; MySQL's ssl-mode spells them its way.
 const MYSQL_SSL: Record<string, string> = { disabled: "disable", preferred: "prefer", required: "require", verify_ca: "verify-ca", verify_identity: "verify-full" };
-const SCHEMES: Record<string, string> = { postgres: "postgres", postgresql: "postgres", mysql: "mysql", mariadb: "mariadb", redis: "redis", rediss: "redis", cockroachdb: "postgres", cockroach: "postgres", mssql: "mssql", sqlserver: "mssql", clickhouse: "clickhouse", oracle: "oracle", bigquery: "bigquery", libsql: "libsql", elasticsearch: "elasticsearch", elastics: "elasticsearch", cassandra: "cassandra" };
-const COCKROACH_SCHEMES = ["cockroachdb:", "cockroach:"];
+const SCHEMES: Record<string, string> = { postgres: "postgres", postgresql: "postgres", mysql: "mysql", mariadb: "mariadb", redis: "redis", rediss: "redis", cockroachdb: "postgres", cockroach: "postgres", redshift: "postgres", mssql: "mssql", sqlserver: "mssql", clickhouse: "clickhouse", oracle: "oracle", bigquery: "bigquery", libsql: "libsql", elasticsearch: "elasticsearch", elastics: "elasticsearch", cassandra: "cassandra" };
+/** Schemes that name a flavor, with the port the server has by default (Postgres's own is 5432). */
+const FLAVOR_SCHEMES: Record<string, [Flavor, string]> = {
+  "cockroachdb:": ["cockroach", ":26257"], "cockroach:": ["cockroach", ":26257"], "redshift:": ["redshift", ":5439"],
+};
 
-/** A connection from a URL (postgresql://, postgres://, cockroachdb://, mysql://, mariadb://, redis://, rediss://), or a
+/** A connection from a URL (postgresql://, postgres://, cockroachdb://, redshift://, mysql://, mariadb://, redis://, rediss://), or a
  *  SQLite path or sqlite:// URL. */
 export function parseConnectionUrl(text: string): UrlConn {
   text = text.trim();
@@ -181,7 +185,7 @@ export function parseConnectionUrl(text: string): UrlConn {
     throw "That isn't a connection URL, e.g. postgresql://user@localhost:5432/db.";
   }
   const kind = SCHEMES[u.protocol.slice(0, -1).toLowerCase()];
-  if (!kind) throw `TableMinus can't open ${u.protocol}// URLs; it opens postgresql://, cockroachdb://, mysql://, mariadb://, sqlserver://, clickhouse://, oracle://, bigquery://, libsql://, mongodb://, redis://, and SQLite and DuckDB files.`;
+  if (!kind) throw `TableMinus can't open ${u.protocol}// URLs; it opens postgresql://, cockroachdb://, redshift://, mysql://, mariadb://, sqlserver://, clickhouse://, oracle://, bigquery://, libsql://, mongodb://, redis://, and SQLite and DuckDB files.`;
   if (!u.hostname) throw "The URL has no host.";
   const db = decodeURIComponent(u.pathname.replace(/^\//, ""));
   const ssl = u.searchParams.get("sslmode") ?? u.searchParams.get("ssl-mode") ?? u.searchParams.get("ssl_mode");
@@ -190,8 +194,8 @@ export function parseConnectionUrl(text: string): UrlConn {
   const scheme = ["postgres", "redis", "mssql", "clickhouse", "oracle", "bigquery", "elasticsearch", "cassandra"].includes(kind) ? kind : "mysql"; // the backend's URL schemes
   // Turso hands out libsql://host?authToken=… links; the token is the password, kept in the keychain.
   if (kind === "libsql") return { kind, url: `libsql://${u.host}`, name: u.hostname, password: u.searchParams.get("authToken") ?? "" };
-  const flavor = COCKROACH_SCHEMES.includes(u.protocol) ? "cockroach" : undefined;
-  const port = u.port ? `:${u.port}` : flavor ? ":26257" : ""; // CockroachDB's own default, not Postgres's
+  const [flavor, defaultPort] = FLAVOR_SCHEMES[u.protocol] ?? [undefined, ""];
+  const port = u.port ? `:${u.port}` : defaultPort;
   return {
     kind,
     flavor,

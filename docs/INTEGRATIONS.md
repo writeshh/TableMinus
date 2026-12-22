@@ -10,6 +10,8 @@ All connections can go through an SSH tunnel (`connect/ssh.rs`, russh). The host
 | --- | --- | --- | --- | --- |
 | PostgreSQL | tokio-postgres | Wire protocol, password or SCRAM, Unix socket, direct TLS | Yes (read-only transaction) | DBngin on 5432; compose Postgres 16 behind sshd |
 | CockroachDB | Postgres driver, `flavor: cockroach` | As Postgres | Yes | compose, 26257 |
+| Amazon Redshift | Postgres driver, `flavor: redshift`, `Dialect::Red` | As Postgres, user and password only (no IAM) | Yes (read-only transaction) | none; a stand-in database on a local Postgres |
+| Greenplum 7 | Postgres driver, `flavor: greenplum` | As Postgres | Yes | none; a stand-in database on a local Postgres |
 | MySQL, MariaDB | mysql_async | Wire protocol; socket; SNI; cleartext plugin opt-in | Yes | DBngin on 3306; compose MySQL 8.0 behind sshd |
 | SQLite, SQLCipher | rusqlite | A file; passphrase or raw key in the keychain | Yes (`query_only`) | none needed |
 | DuckDB | duckdb (bundled) | A file or `:memory:` | Yes (read-only transaction) | none needed |
@@ -70,4 +72,4 @@ Notable failure modes:
 
 - **Keychain:** macOS Keychain or the Linux Secret Service (`keyring`), with an encrypted vault file as the Linux fallback ([DATA-MODEL.md](DATA-MODEL.md)).
 - **Touch ID:** `robius-authentication`, macOS only: safe mode, the passcode, batch grants.
-- **File associations and URL schemes:** `.sqlite`/`.db`/`.duckdb`/`.sql` files (rank Alternate) and `postgresql://`, `mysql://`, `cockroachdb://`, `redis://`, `mongodb://`… links (`Info.plist`) open the matching form or the SQL viewer. Not tried in a bundled app; macOS only (Linux would need the deep-link plugin).
+- **File associations and URL schemes:** `.sqlite`/`.db`/`.duckdb`/`.sql` files (rank Alternate) and `postgresql://`, `mysql://`, `cockroachdb://`, `redshift://`, `redis://`, `mongodb://`… links (`Info.plist`) open the matching form or the SQL viewer. Not tried in a bundled app; macOS only (Linux would need the deep-link plugin).

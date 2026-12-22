@@ -112,7 +112,7 @@ export function openEditor(id: string, existing?: Saved, fresh = false, password
     else input.value = v;
   }
   for (const node of form.querySelectorAll<HTMLElement>("[data-engines]")) node.hidden = !node.dataset.engines!.split(" ").includes(kind);
-  const shape = FORM_SHAPES[kind];
+  const shape = FORM_SHAPES[e.flavor ?? kind];
   for (const node of form.querySelectorAll<HTMLElement>("[data-f]")) {
     const f = node.dataset.f!;
     node.hidden = !!shape?.hide.includes(f);

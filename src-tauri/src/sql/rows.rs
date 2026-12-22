@@ -174,6 +174,13 @@ fn push_value<'a>(
             parts.push(Part::Param(value));
             parts.push(Part::Sql(after.into()));
         }
+        (Dialect::Red, Param::Text(Some(_)), Some(t)) => {
+            let converted = crate::sql::redshift::from_text("\u{0}", t);
+            let (before, after) = converted.split_once('\u{0}').unwrap_or_default();
+            parts.push(Part::Sql(before.to_string()));
+            parts.push(Part::Param(value));
+            parts.push(Part::Sql(after.to_string()));
+        }
         _ => parts.push(Part::Param(value)),
     }
     Ok(())
@@ -191,7 +198,8 @@ struct Target<'a> {
 fn find<'a>(d: Dialect, t: &Target<'a>, types: &HashMap<String, String>, parts: &mut Vec<Part<'a>>) -> Result<()> {
     let Target { key, id, original } = *t;
     if key.is_empty() && id.is_none() && !original.is_empty() {
-        if matches!(d, Dialect::Duck | Dialect::Mssql | Dialect::Click) {
+        // Postgres rows have an identity, except on Greenplum and in views.
+        if matches!(d, Dialect::Pg | Dialect::Red | Dialect::Duck | Dialect::Mssql | Dialect::Click) {
             return Err(Error::Invalid("this engine has no stable row identity; add a primary key to edit this table"));
         }
         if d != Dialect::My {
@@ -229,7 +237,7 @@ fn find<'a>(d: Dialect, t: &Target<'a>, types: &HashMap<String, String>, parts: 
         let column = match d {
             Dialect::Pg => "ctid",
             Dialect::Lite | Dialect::Ora => "rowid",
-            Dialect::My | Dialect::Duck | Dialect::Mssql | Dialect::Click | Dialect::Bq => {
+            Dialect::My | Dialect::Red | Dialect::Duck | Dialect::Mssql | Dialect::Click | Dialect::Bq => {
                 return Err(Error::Invalid("this engine has no row identity"));
             }
         };
@@ -351,7 +359,7 @@ impl Statement<'_> {
                     let decode = match d {
                         Dialect::Pg => format!("decode({mark}, 'hex')"),
                         Dialect::Ora => format!("to_blob(hextoraw({mark}))"),
-                        Dialect::Bq => format!("from_hex({mark})"),
+                        Dialect::Bq | Dialect::Red => format!("from_hex({mark})"),
                         _ => format!("unhex({mark})"),
                     };
                     (decode, Some(Cow::Borrowed(hex.as_str())))
@@ -481,7 +489,7 @@ impl Conn {
     /// The table's column types when some row is matched on its values, or on BigQuery (which converts every
     /// value to its column's type); nothing is asked otherwise.
     async fn match_types(&mut self, table: &str, changes: &Changes) -> Result<HashMap<String, String>> {
-        if !changes.matches_values() && self.dialect() != Dialect::Bq {
+        if !changes.matches_values() && !matches!(self.dialect(), Dialect::Bq | Dialect::Red) {
             return Ok(HashMap::new());
         }
         Ok(self.columns(table).await?.into_iter().map(|c| (c.name, c.data_type)).collect())
@@ -495,6 +503,7 @@ impl Conn {
             Dialect::Pg => {
                 format!("select encode(substring({c} from 1 for {HEX_PREVIEW}), 'hex'), octet_length({c})::text")
             }
+            Dialect::Red => format!("select to_hex(substring({c}, 1, {HEX_PREVIEW})), octet_length({c})::varchar"),
             Dialect::My | Dialect::Duck => {
                 format!("select hex(substring({c}, 1, {HEX_PREVIEW})), octet_length({c})")
             }
@@ -558,7 +567,14 @@ impl Conn {
                     }
                 }
             }
-            Dialect::Lite | Dialect::Duck | Dialect::Mssql | Dialect::Click | Dialect::Ora | Dialect::Bq => {}
+            // Redshift has no enums.
+            Dialect::Red
+            | Dialect::Lite
+            | Dialect::Duck
+            | Dialect::Mssql
+            | Dialect::Click
+            | Dialect::Ora
+            | Dialect::Bq => {}
         }
         Ok(out)
     }
@@ -823,6 +839,29 @@ mod tests {
             ..Changes::default()
         };
         assert!(super::plan(Dialect::Pg, "t", &changes, &types(&[("n", "int4")])).is_err());
+    }
+
+    #[test]
+    fn plan_should_convert_hex_and_json_for_redshift() {
+        let changes = Changes {
+            updates: vec![Update {
+                key: vec![("id".into(), "1".into())],
+                set: vec![
+                    ("b".into(), text(Some("\\x6162"))),
+                    ("s".into(), text(Some("{}"))),
+                    ("n".into(), text(None)),
+                ],
+                ..Update::default()
+            }],
+            ..Changes::default()
+        };
+        let types = types(&[("id", "integer"), ("b", "binary varying(8)"), ("s", "super"), ("n", "super")]);
+        let plan = super::plan(Dialect::Red, "public.t", &changes, &types).unwrap();
+        assert_eq!(
+            plan[0].show(Dialect::Red),
+            "update \"public\".\"t\" set \"b\" = from_hex(replace('\\\\x6162', chr(92) || 'x', '')), \"s\" = json_parse('{}'), \
+             \"n\" = NULL where \"id\" = '1'"
+        );
     }
 
     #[test]

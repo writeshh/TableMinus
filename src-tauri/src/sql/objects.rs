@@ -50,7 +50,7 @@ fn routine_word(kind: ItemKind) -> Result<&'static str> {
 }
 
 /// SQL typed in an editor, without the trailing semicolons a statement sent on its own doesn't take.
-fn statement(text: &str, empty: &'static str) -> Result<String> {
+pub(crate) fn statement(text: &str, empty: &'static str) -> Result<String> {
     let s = text.trim().trim_end_matches(';').trim_end();
     if s.is_empty() { Err(Error::Invalid(empty)) } else { Ok(s.to_string()) }
 }
@@ -59,8 +59,8 @@ fn statement(text: &str, empty: &'static str) -> Result<String> {
 /// view are dropped and created again, in one transaction (`run_ddl`). Dropping a materialized view also drops its
 /// indexes.
 pub fn view_sql(d: Dialect, view: &str, matview: bool, body: &str, create: bool) -> Result<Vec<String>> {
-    if matview && d != Dialect::Pg {
-        return Err(Error::Invalid("only Postgres has materialized views"));
+    if matview && !matches!(d, Dialect::Pg | Dialect::Red) {
+        return Err(Error::Invalid("only Postgres and Redshift have materialized views"));
     }
     let body = statement(body, "the view needs a SELECT")?;
     let t = d.table_ident(view);
@@ -96,7 +96,7 @@ pub fn routine_sql(d: Dialect, kind: ItemKind, name: &str, definition: &str, cre
     }
     let def = statement(definition, "the definition is empty")?;
     match d {
-        Dialect::Pg => Ok(vec![def]),
+        Dialect::Pg | Dialect::Red => Ok(vec![def]),
         Dialect::Bq => Ok(vec![or_replace(&def)]),
         Dialect::Mssql => Ok(vec![or_alter(&def)]),
         Dialect::My if create => Ok(vec![def]),
@@ -139,6 +139,12 @@ pub fn routine_template(d: Dialect, kind: ItemKind, name: &str) -> Result<String
         }
         (Dialect::Pg, ItemKind::Procedure) => {
             format!("CREATE PROCEDURE {t}()\n LANGUAGE plpgsql\nAS $procedure$\nBEGIN\n  NULL;\nEND\n$procedure$")
+        }
+        (Dialect::Red, ItemKind::Function) => {
+            format!("CREATE FUNCTION {t}(integer)\nRETURNS integer\nSTABLE\nAS $$\n  SELECT $1 + 1\n$$ LANGUAGE sql")
+        }
+        (Dialect::Red, ItemKind::Procedure) => {
+            format!("CREATE PROCEDURE {t}()\nAS $$\nBEGIN\n  NULL;\nEND;\n$$ LANGUAGE plpgsql")
         }
         (Dialect::My, ItemKind::Function) => format!("CREATE FUNCTION {t}()\nRETURNS int\nDETERMINISTIC\nRETURN 1"),
         (Dialect::My | Dialect::Bq, ItemKind::Procedure) => format!("CREATE PROCEDURE {t}()\nBEGIN\n  SELECT 1;\nEND"),
@@ -241,7 +247,7 @@ pub fn sequence_sql(d: Dialect, seq: &str, cur: &Sequence, want: &Sequence) -> R
 
 /// The SELECT of a SQLite `CREATE VIEW name AS select` as `sqlite_master` keeps it: the text after the first bare
 /// AS, skipping quoted names (which may themselves contain " as ").
-fn sqlite_view_body(sql: &str) -> Option<&str> {
+pub(crate) fn sqlite_view_body(sql: &str) -> Option<&str> {
     let b = sql.as_bytes();
     let mut i = 0;
     while i < b.len() {
@@ -317,6 +323,7 @@ impl Conn {
                 let query = self.describe(view).await?["view"]["query"].as_str().map(String::from);
                 vec![vec![query]]
             }
+            Dialect::Red => return self.red_view_body(view).await,
             Dialect::Pg => {
                 let (schema, name) = split(view);
                 self.fetch_with(
@@ -387,6 +394,7 @@ impl Conn {
     pub async fn routine_definitions(&mut self, kind: ItemKind, name: &str) -> Result<Vec<String>> {
         let what = routine_word(kind)?;
         let rows = match self.dialect() {
+            Dialect::Red => self.red_definitions(kind, name).await?.into_iter().map(|def| vec![Some(def)]).collect(),
             Dialect::Pg => {
                 let (schema, proc) = split(name);
                 let prokind = if kind == ItemKind::Procedure { "p" } else { "f" };
@@ -443,7 +451,7 @@ impl Conn {
             .into_iter()
             .filter_map(|mut r| r.pop().flatten())
             .map(|def| match d {
-                Dialect::Pg => or_replace(def.trim()),
+                Dialect::Pg | Dialect::Red => or_replace(def.trim()),
                 Dialect::Mssql => or_alter(def.trim()),
                 _ => def.trim().into(),
             })
@@ -507,7 +515,7 @@ impl Conn {
     /// The statements that drop a sidebar item. `cascade` is Postgres's.
     pub async fn drop_item_sql(&mut self, kind: ItemKind, name: &str, cascade: bool) -> Result<Vec<String>> {
         let d = self.dialect();
-        let cascade = if cascade && d == Dialect::Pg { " CASCADE" } else { "" };
+        let cascade = if cascade && matches!(d, Dialect::Pg | Dialect::Red) { " CASCADE" } else { "" };
         let t = d.table_ident(name);
         Ok(match kind {
             ItemKind::Schema => vec![format!("DROP SCHEMA {}{cascade}", d.ident(name))],
@@ -518,6 +526,10 @@ impl Conn {
             ItemKind::Function | ItemKind::Procedure => {
                 let what = routine_word(kind)?;
                 match d {
+                    Dialect::Red => {
+                        let signatures = self.red_signatures(kind, name).await?;
+                        signatures.into_iter().map(|args| format!("DROP {what} {t}({args}){cascade}")).collect()
+                    }
                     // Each overload by its argument types, which the server writes out.
                     Dialect::Pg => {
                         let (schema, proc) = split(name);

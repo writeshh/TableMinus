@@ -244,6 +244,8 @@ async fn docker_ports() -> Vec<(u16, String)> {
 fn label(kind: Engine, flavor: Option<Flavor>) -> &'static str {
     match (kind, flavor) {
         (_, Some(Flavor::Cockroach)) => "CockroachDB",
+        (_, Some(Flavor::Redshift)) => "Amazon Redshift",
+        (_, Some(Flavor::Greenplum)) => "Greenplum",
         (Engine::Postgres, None) => "PostgreSQL",
         (Engine::Mysql, _) => "MySQL",
         (Engine::Mariadb, _) => "MariaDB",
@@ -320,6 +322,8 @@ async fn try_sql(port: u16, kind: Engine, scheme: &str, users: &[String]) -> Res
                 let mut conn = conn;
                 if version.starts_with("CockroachDB") {
                     conn.flavor = Some(Flavor::Cockroach);
+                } else if version.starts_with("Greenplum") {
+                    conn.flavor = Some(Flavor::Greenplum);
                 } else if version.starts_with("MariaDB") {
                     conn.kind = Engine::Mariadb;
                 }

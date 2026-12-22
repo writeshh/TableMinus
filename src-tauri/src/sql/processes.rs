@@ -3,7 +3,7 @@
 
 use crate::connect::store::Flavor;
 use crate::error::{Error, Result};
-use crate::sql::db::{Engine, QueryResult};
+use crate::sql::db::{Dialect, Engine, QueryResult};
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 use tauri::{AppHandle, Manager, State, async_runtime::Mutex};
@@ -56,6 +56,7 @@ pub async fn processes(app: AppHandle, sessions: State<'_, Sessions>, name: Stri
     };
     let sql = match live.saved.kind {
         Engine::Postgres if live.saved.flavor == Some(Flavor::Cockroach) => COCKROACH,
+        Engine::Postgres if live.conn.dialect() == Dialect::Red => crate::sql::redshift::PROCESSES,
         Engine::Postgres => POSTGRES,
         Engine::Mysql | Engine::Mariadb => MYSQL,
         Engine::Sqlite | Engine::Duckdb | Engine::Libsql | Engine::D1 => {
@@ -109,6 +110,11 @@ pub async fn kill_process(
         }
         Engine::Postgres => {
             let f = if connection { "pg_terminate_backend" } else { "pg_cancel_backend" };
+            if live.conn.dialect() == Dialect::Red {
+                // The functions return nothing there, so only an error says the process wasn't stopped. `id` is a number.
+                live.conn.query(&format!("select {f}({})", number()?)).await?;
+                return Ok(());
+            }
             let id = number()?.to_string();
             let rows = live.conn.fetch_with(&format!("select {f}($1::int)::text"), &[Some(&id)]).await?;
             if rows.first().and_then(|r| r.first()).and_then(Option::as_deref) != Some("true") {

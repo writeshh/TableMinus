@@ -40,7 +40,7 @@ All of these are written to a temporary file and renamed into place, and a file 
 | `password_mode` | `keychain` (default), `ask` (held in memory until the workspace closes), `command` (printed by `options.password_command`, which runs for each new sign-in, before the startup script), `no_password` |
 | `color` | Status colour, one of five swatches |
 | `group` | Launcher group name; empty when ungrouped |
-| `flavor` | A Postgres-compatible server it's labelled as (`cockroach`); it still connects as `kind` |
+| `flavor` | A Postgres-compatible server it's labelled as (`cockroach`, `redshift`, `greenplum`); it still connects as `kind` |
 | `needs_credentials` | Set by discovery when the default sign-in failed; only the backend sets or clears it, on the first successful connect |
 
 ## Secrets (keychain)

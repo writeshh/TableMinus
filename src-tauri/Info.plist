@@ -19,6 +19,7 @@
         <string>postgresql</string>
         <string>postgres</string>
         <string>cockroachdb</string>
+        <string>redshift</string>
         <string>mysql</string>
         <string>mariadb</string>
         <string>sqlserver</string>

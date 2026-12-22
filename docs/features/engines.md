@@ -4,7 +4,7 @@
 
 ## Two kinds
 
-**SQL engines** sit on the `Driver` trait (`src-tauri/src/sql/driver.rs`), held by `db::Conn`: Postgres (and CockroachDB), MySQL/MariaDB, SQLite/SQLCipher, DuckDB, SQL Server, ClickHouse, libSQL, D1, Oracle, BigQuery. They share the grid, filters, structure view and editor, DDL, export, import, the diagram, Copy Script As, Explain and safe mode. Engine differences are `match`es on `Dialect`.
+**SQL engines** sit on the `Driver` trait (`src-tauri/src/sql/driver.rs`), held by `db::Conn`: Postgres (and CockroachDB, Redshift, Greenplum), MySQL/MariaDB, SQLite/SQLCipher, DuckDB, SQL Server, ClickHouse, libSQL, D1, Oracle, BigQuery. They share the grid, filters, structure view and editor, DDL, export, import, the diagram, Copy Script As, Explain and safe mode. Engine differences are `match`es on `Dialect`.
 
 **Other engines** have their own module, session type and commands: Redis (`nosql/redis.rs`, own view `src/nosql/redis.ts`), MongoDB, DynamoDB, Elasticsearch, Cassandra (each `src-tauri/src/<engine>/mod.rs`, shown in the shared document view `src/nosql/docview.ts` through an adapter `src/<engine>.ts`). Their sessions live in `sessions::Sessions<S>`.
 
@@ -20,7 +20,7 @@ How DuckDB, SQL Server and ClickHouse were added:
 6. Discovery: a probe in `connect/discover.rs` if the server can be found locally.
 7. A service in `scripts/test-env.yml` and ignored live tests that say what they need. Then say in the pull request which server version it was tried against and what wasn't.
 
-Postgres-compatible servers need none of that: they're a `flavor` on a Postgres connection (CockroachDB).
+Postgres-compatible servers need little of that: they're a `flavor` on a Postgres connection (CockroachDB, Greenplum). The flavor gives the picker entry, the icon, the default port and the capability checks. What the server is comes from its `version()`, so a server behaves the same when it was saved as PostgreSQL. A server whose catalog differs too much gets a `Dialect` of its own on the Postgres driver (Redshift).
 
 ## Shared rules
 
@@ -32,6 +32,15 @@ Postgres-compatible servers need none of that: they're a `flavor` on a Postgres 
 
 ## Engine-specific choices worth knowing
 
+- **Amazon Redshift** comes from Postgres 8.0. It has no row identity, indexes, triggers, checks, sequences or enums, so a
+  table without a primary key can't be edited, and the structure editor refuses those changes. Its keys aren't enforced:
+  a save that touches more than one row is rolled back. Only a `varchar` column's length can change. DDL comes from
+  `SHOW TABLE` and `SHOW VIEW`. A regular user sees only their own sessions and materialized views; other materialized
+  views are listed as views. Row counts and sizes need access to `svv_table_info`. Backup, restore and user management
+  are off. The queries follow the AWS documentation and were run on a Postgres stand-in, not on a cluster.
+- **Greenplum** 7 (from Postgres 12). A `ctid` is unique only within a segment, so rows are found by primary key only.
+  The DDL view adds `DISTRIBUTED BY`. Backup and restore are off, because `pg_dump` leaves the distribution out.
+  Version 6 comes from Postgres 9.4, whose catalog is too old for the sidebar's queries. Not run on a real server.
 - **ClickHouse** over HTTP, not the native protocol; one `session_id` per connection so `SET` and temporary tables persist. The grid is read-only (no row identity).
 - **DuckDB:** a table without a primary key can't be edited, because DuckDB's rowid moves.
 - **DuckDB file access** (`enable_external_access`) is off unless the connection's File access option is on. Without

@@ -9,6 +9,7 @@ pub(crate) mod diagram;
 pub(crate) mod driver;
 pub(crate) mod objects;
 pub(crate) mod processes;
+pub(crate) mod redshift;
 pub(crate) mod rows;
 pub(crate) mod structure;
 pub(crate) mod users;

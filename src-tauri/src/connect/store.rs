@@ -94,6 +94,8 @@ impl PasswordMode {
 #[serde(rename_all = "snake_case")]
 pub enum Flavor {
     Cockroach,
+    Redshift,
+    Greenplum,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq)]

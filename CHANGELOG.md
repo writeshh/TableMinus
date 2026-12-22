@@ -12,6 +12,9 @@ version in `src-tauri/tauri.conf.json`.
 - New: a connection can get its password from a shell command, for short-lived tokens such as those of
   `aws rds generate-db-auth-token`. Choose "From a command" beside the password. The command runs again for each new
   sign-in: a connect, a reconnect, a backup, an import or an export. Its output is never saved.
+- New: Amazon Redshift and Greenplum connections, with their own entries in the engine list. Redshift links
+  (`redshift://`) open the form. On Redshift, tables without a primary key are read-only, and backup, restore and user
+  management are off. On Greenplum, backup and restore are off. Neither was tried on a real server yet.
 - New: export tables and query results to Excel (`.xlsx`). Numbers are numbers in the sheet, except where Excel would
   change them: values with leading zeros or more than 15 digits, and text columns, stay text. Dates are text too.
 - New: a `.sql` import can go on after errors. Check "Ignore errors and continue"; the job lists the first 10 errors at

@@ -144,11 +144,13 @@ impl Browse {
 }
 
 impl Conn {
-    /// The column as text, for pattern matching and for conditions applied to every column.
-    fn text_expr(&self, column: &str) -> String {
+    /// The column as text, for pattern matching and for conditions applied to every column. Only
+    /// Redshift needs its `data_type`: some of its types have no cast to text.
+    fn text_expr(&self, column: &str, data_type: &str) -> String {
         let c = self.ident(column);
         match self.dialect() {
             Dialect::Pg => format!("{c}::text"),
+            Dialect::Red => crate::sql::redshift::text_expr(&c, data_type),
             Dialect::My => format!("cast({c} as char)"),
             Dialect::Lite => format!("cast({c} as text)"),
             Dialect::Duck => format!("cast({c} as varchar)"),
@@ -161,22 +163,26 @@ impl Conn {
     }
 
     fn like(&self) -> &'static str {
-        if matches!(self.dialect(), Dialect::Pg | Dialect::Duck | Dialect::Click) { "ilike" } else { "like" }
+        if matches!(self.dialect(), Dialect::Pg | Dialect::Red | Dialect::Duck | Dialect::Click) {
+            "ilike"
+        } else {
+            "like"
+        }
     }
 
     /// One filter on one column. `as_text` compares the column's text form, for "any column" filters where
     /// a value typed for one column would be invalid for another's type.
-    /// `data_type` is the column's, which BigQuery needs to convert the value to.
+    /// `data_type` is the column's, which BigQuery needs to convert the value to, and Redshift to write it as text.
     fn compare(
         &self,
         column: &str,
         as_text: bool,
-        data_type: Option<&str>,
+        data_type: &str,
         f: &Filter,
         params: &mut Values<'_>,
     ) -> Result<String> {
         let typed = self.ident(column);
-        let text = self.text_expr(column);
+        let text = self.text_expr(column, data_type);
         let e = if as_text { &text } else { &typed };
         let like = self.like();
         let mut bind = |v: String| match params {
@@ -188,7 +194,7 @@ impl Conn {
         };
         let d = self.dialect();
         // BigQuery compares a column only with a value of its own type; the value is bound as text.
-        let ty = data_type.filter(|_| d == Dialect::Bq && !as_text);
+        let ty = (d == Dialect::Bq && !as_text).then_some(data_type);
         let mut value = |v: String, typed: bool| match ty.filter(|_| typed) {
             Some(t) => crate::sql::driver::bigquery::from_text(&bind(v), t),
             None => Ok(bind(v)),
@@ -247,10 +253,11 @@ impl Conn {
                 .iter()
                 .find(|col| &col.name == c)
                 .ok_or(Error::Invalid("a filter names a column the table doesn't have"))?;
-            return self.compare(c, false, Some(&col.data_type), f, params);
+            return self.compare(c, false, &col.data_type, f, params);
         }
         // Any column: each compared as text.
-        let parts = columns.iter().map(|c| self.compare(&c.name, true, None, f, params)).collect::<Result<Vec<_>>>()?;
+        let parts =
+            columns.iter().map(|c| self.compare(&c.name, true, &c.data_type, f, params)).collect::<Result<Vec<_>>>()?;
         Ok(format!("({})", parts.join(" or ")))
     }
 
@@ -286,21 +293,23 @@ impl Conn {
         let (table_columns, filter, order) = self.clauses(req, &mut Values::Bound(&mut params)).await?;
         let spatial: Vec<bool> =
             table_columns.iter().map(|c| req.wkt && matches!(c.data_type.as_str(), "geometry" | "geography")).collect();
-        let columns: Vec<String> = table_columns.into_iter().map(|c| c.name).collect();
         // Postgres's binary protocol would need a decoder per type; every type can be cast to text instead.
-        let select: Vec<String> = columns
+        let select: Vec<String> = table_columns
             .iter()
             .zip(&spatial)
             .map(|(c, &spatial)| match self.dialect() {
-                Dialect::Pg if spatial => format!("st_asewkt({0}) as {0}", self.ident(c)),
-                Dialect::Pg => format!("{} as {}", self.text_expr(c), self.ident(c)),
-                _ => self.ident(c),
+                Dialect::Pg if spatial => format!("st_asewkt({0}) as {0}", self.ident(&c.name)),
+                Dialect::Pg | Dialect::Red => {
+                    format!("{} as {}", self.text_expr(&c.name, &c.data_type), self.ident(&c.name))
+                }
+                _ => self.ident(&c.name),
             })
             .collect();
+        let columns: Vec<String> = table_columns.into_iter().map(|c| c.name).collect();
         let from = self.table_ident(&req.table);
         let identity = if req.identity { self.identity(&from).await } else { None };
         let select: Vec<String> = select.into_iter().chain(identity.map(String::from)).collect();
-        let count = if self.dialect() == Dialect::Pg { "count(*)::text" } else { "count(*)" };
+        let count = if matches!(self.dialect(), Dialect::Pg | Dialect::Red) { "count(*)::text" } else { "count(*)" };
         Ok(Select {
             ordered: !order.is_empty(),
             rows: format!("select {} from {from}{filter}{order}", select.join(", ")),
@@ -324,11 +333,13 @@ impl Conn {
     /// don't, and asking is the simplest way to tell.
     async fn identity(&mut self, from: &str) -> Option<&'static str> {
         let expr = match self.dialect() {
+            // Each Greenplum segment numbers its own rows, so one ctid can name several rows of a table.
+            Dialect::Pg if self.greenplum() => return None,
             Dialect::Pg => "ctid::text",
             Dialect::Lite => "rowid",
             Dialect::Ora => "rowidtochar(rowid)",
             // DuckDB's rowid moves when rows are updated, so it can't name a row to edit later.
-            Dialect::My | Dialect::Duck | Dialect::Mssql | Dialect::Click | Dialect::Bq => return None,
+            Dialect::My | Dialect::Red | Dialect::Duck | Dialect::Mssql | Dialect::Click | Dialect::Bq => return None,
         };
         self.fetch_with(&format!("select {expr} from {from} where 1 = 0"), &[]).await.ok().map(|_| expr)
     }

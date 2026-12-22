@@ -17,7 +17,7 @@ Versions are what `Cargo.lock` and `package-lock.json` held on 2026-10-18. The m
 | Area | Crates | Why (from the manifests and history) |
 | --- | --- | --- |
 | Async | tokio 1.53, async-trait, futures-util | `Driver` is a trait object with async methods |
-| Postgres, CockroachDB | tokio-postgres 0.7.18, postgres-protocol, postgres-native-tls | Text protocol; OS TLS; SCRAM verifiers for user passwords |
+| Postgres, CockroachDB, Redshift, Greenplum | tokio-postgres 0.7.18, postgres-protocol, postgres-native-tls | Text protocol; OS TLS; SCRAM verifiers for user passwords |
 | MySQL, MariaDB | mysql_async 0.37.1 (rustls + ring) | Pure Rust, so no bundled client libraries (TablePlus ships two) |
 | SQLite, SQLCipher | rusqlite 0.40.2 (`bundled-sqlcipher`, `backup`) | CommonCrypto on macOS, system libcrypto on Linux |
 | DuckDB | duckdb 1.10506 (`bundled`) | Built from source: a long first compile and a larger app |

@@ -64,7 +64,7 @@ A new engine goes in `sql/driver/` or, when it isn't SQL, in `nosql/` (see [feat
 flowchart TB
   Conn["db::Conn<br/>(catalog, browse, DDL, rows: one code path)"] --> Driver["dyn Driver (sql/driver.rs)<br/>batch, run, execute_with, fetch_with,<br/>stream, ping, stopper, read_only_bounds"]
   Conn -. "match on Dialect<br/>for SQL that differs" .-> Dialect["Dialect: Pg, My, Lite, Duck, Mssql, Click, Ora, Bq"]
-  Driver --> PG[postgres.rs<br/>+ CockroachDB]
+  Driver --> PG[postgres.rs<br/>+ CockroachDB, Redshift, Greenplum]
   Driver --> MY[mysql.rs<br/>MySQL, MariaDB]
   Driver --> LITE[sqlite.rs<br/>+ SQLCipher]
   Driver --> DUCK[duckdb.rs]
@@ -77,7 +77,7 @@ flowchart TB
 ```
 
 - A driver only runs SQL and returns **every cell as text** (`Option<String>`). Everything above it (catalog queries, browse SQL with filters and paging, DDL generation, staged-row saves, export, import, diagram, users, processes) is written once in `sql/db.rs`, `sql/browse.rs`, `sql/ddl.rs`, `sql/rows.rs`, `sql/structure.rs`, `sql/catalog.rs`, `sql/objects.rs`… and matches on `Dialect` where SQL differs.
-- libSQL and D1 are SQLite underneath and use `Dialect::Lite`, so table rebuilds, structure editing and the grid come for free. CockroachDB is a Postgres connection with `flavor: "cockroach"`.
+- libSQL and D1 are SQLite underneath and use `Dialect::Lite`, so table rebuilds, structure editing and the grid come for free. CockroachDB, Redshift and Greenplum are Postgres connections with a `flavor`. The Postgres driver reads `version()` when it connects: Redshift gets `Dialect::Red`, whose catalog queries are in `sql/redshift.rs`, and the others use `Dialect::Pg`.
 - Adding an engine: [features/engines.md](features/engines.md).
 
 ## Sessions

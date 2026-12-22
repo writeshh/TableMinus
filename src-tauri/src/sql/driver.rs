@@ -149,6 +149,11 @@ pub trait RowSink: Send {
 pub trait Driver: Send {
     fn dialect(&self) -> Dialect;
 
+    /// A Greenplum server: a `ctid` there is unique only within a segment, and a table has a distribution.
+    fn greenplum(&self) -> bool {
+        false
+    }
+
     /// Runs one or more statements, discarding any results.
     async fn batch(&mut self, sql: &str) -> Result<()>;
 
