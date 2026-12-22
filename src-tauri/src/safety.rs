@@ -121,6 +121,26 @@ pub async fn check(
     verify(unlock.ok_or(Error::PasswordRequired)?, stored).await
 }
 
+/// The user's go-ahead for a job that writes.
+pub enum Consent {
+    /// Already given, when the scheduled task was saved.
+    Given,
+    Asked {
+        confirmed: bool,
+        unlock: Option<Unlock>,
+    },
+}
+
+impl Consent {
+    /// [`check`]s a write.
+    pub async fn check(&self, level: Safety, stored: Option<&SecretString>) -> Result<()> {
+        match self {
+            Consent::Given => Ok(()),
+            Consent::Asked { confirmed, unlock } => check(level, false, *confirmed, unlock.as_ref(), stored).await,
+        }
+    }
+}
+
 /// Checks the password against the keychain's (in constant time), or asks for Touch ID.
 pub async fn verify(unlock: &Unlock, stored: Option<&SecretString>) -> Result<()> {
     match unlock {

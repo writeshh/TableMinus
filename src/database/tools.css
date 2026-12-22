@@ -11,6 +11,12 @@ dialog.sync { width: min(680px, calc(100vw - 32px)); }
 .sync-action { min-width: 56px; text-align: right; color: var(--muted); font-size: var(--text-sm); }
 .sync-action:is(.replace, .delete) { color: var(--danger); }
 .sync-action.create { color: var(--ok); }
+/* Scheduled tasks (tasks.ts) */
+dialog.tasks-window { width: min(680px, calc(100vw - 32px)); }
+.tasks li > div { overflow-wrap: anywhere; }
+.tasks .note-head strong { overflow: hidden; text-overflow: ellipsis; }
+.tasks .hint { margin: 0; padding: 0; }
+dialog.tools-window .pick > input[type="number"] { flex: none; width: 72px; }
 dialog.processes { width: min(1100px, calc(100vw - 32px)); }
 .process-list { max-height: min(60vh, 520px); overflow: auto; border: 1px solid var(--line); border-radius: var(--radius-xl); }
 .process-list table { width: 100%; }

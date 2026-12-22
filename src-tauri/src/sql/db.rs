@@ -90,18 +90,23 @@ impl Options {
 /// Runs the user's own shell code with `/bin/sh -c` (`cmd /C` on Windows) and returns what it printed; the error says
 /// how it failed. A shell is exactly what it needs, and nothing from elsewhere is interpolated into it. Imported
 /// connections only bring such code along when the user saw it and chose to keep it (`launcher::Scripts`).
-async fn run_shell(code: &str) -> std::result::Result<Vec<u8>, String> {
+pub(crate) async fn run_shell(
+    code: &str,
+    limit: Duration,
+    env: &[(&str, &str)],
+) -> std::result::Result<Vec<u8>, String> {
     let (shell, flag) = if cfg!(windows) { ("cmd", "/C") } else { ("/bin/sh", "-c") };
     let run = tokio::process::Command::new(shell)
         .arg(flag)
         .arg(code)
         .env("PATH", crate::assistant::acp::agent_path())
+        .envs(env.iter().copied())
         .stdin(std::process::Stdio::null()) // nobody could answer a prompt
         .kill_on_drop(true)
         .output();
-    let out = tokio::time::timeout(CONNECT_TIMEOUT, run)
+    let out = tokio::time::timeout(limit, run)
         .await
-        .map_err(|_| format!("still running after {} seconds", CONNECT_TIMEOUT.as_secs()))?
+        .map_err(|_| format!("still running after {} seconds", limit.as_secs()))?
         .map_err(|e| format!("could not start: {e}"))?;
     if out.status.success() {
         return Ok(out.stdout);
@@ -117,7 +122,7 @@ async fn run_shell(code: &str) -> std::result::Result<Vec<u8>, String> {
 
 /// Runs the connection's startup script.
 pub async fn run_startup_script(script: &str) -> Result<()> {
-    run_shell(script).await.map(|_| ()).map_err(Error::StartupScript)
+    run_shell(script, CONNECT_TIMEOUT, &[]).await.map(|_| ()).map_err(Error::StartupScript)
 }
 
 /// Runs the connection's password command: what it prints, without the line end, is the password. What it printed
@@ -126,7 +131,7 @@ pub async fn run_password_command(command: &str) -> Result<SecretString> {
     if command.trim().is_empty() {
         return Err(Error::PasswordCommand("is empty; enter one in the connection's settings".into()));
     }
-    let out = run_shell(command).await.map_err(Error::PasswordCommand)?;
+    let out = run_shell(command, CONNECT_TIMEOUT, &[]).await.map_err(Error::PasswordCommand)?;
     let mut password =
         String::from_utf8(out).map_err(|_| Error::PasswordCommand("printed something not text".into()))?;
     password.truncate(password.trim_end_matches(['\r', '\n']).len());

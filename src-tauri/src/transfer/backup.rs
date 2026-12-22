@@ -9,6 +9,7 @@ use crate::connect::ssh::expand_home;
 use crate::connect::store::Saved;
 use crate::connect::tls::TlsMode;
 use crate::error::{Error, Result};
+use crate::safety::Consent;
 use crate::sql::db::{CONNECT_TIMEOUT, Engine};
 use flate2::{Compression, bufread::MultiGzDecoder, write::GzEncoder};
 use secrecy::{ExposeSecret, SecretString};
@@ -22,6 +23,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, State};
+use tokio::sync::broadcast;
 
 /// The longest custom-flags string accepted.
 const MAX_FLAGS: usize = 4096;
@@ -406,7 +408,7 @@ fn password_env(cmd: &mut Command, engine: Engine, password: Option<&SecretStrin
     };
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Contents {
     All,
@@ -414,7 +416,7 @@ pub enum Contents {
     Data,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Format {
     Sql,
@@ -984,11 +986,27 @@ fn restore_sqlite(
 
 // ---------- Commands ----------
 
+/// How a job ended: its id, and its error when it failed.
+type End = (u64, Option<String>);
+
 /// Running jobs, by id, so they can be cancelled.
-#[derive(Default)]
 pub struct Jobs {
     next: AtomicU64,
     running: Mutex<HashMap<u64, Stop>>,
+    ends: broadcast::Sender<End>,
+}
+
+impl Default for Jobs {
+    fn default() -> Self {
+        Jobs { next: AtomicU64::default(), running: Mutex::default(), ends: broadcast::Sender::new(256) }
+    }
+}
+
+impl Jobs {
+    /// The ends of all jobs from now on, for a scheduled task to wait for its own.
+    pub fn ends(&self) -> broadcast::Receiver<End> {
+        self.ends.subscribe()
+    }
 }
 
 #[derive(Serialize, Clone)]
@@ -1017,9 +1035,11 @@ fn start(app: &AppHandle, job: impl FnOnce(&Stop, Report) -> Result<()> + Send +
         let report = |progress| {
             let _ = app.emit("backup-progress", ProgressEvent { id, progress });
         };
-        let outcome = job(&stop, &report);
-        lock(&app.state::<Jobs>().running).remove(&id);
-        let _ = app.emit("backup-done", DoneEvent { id, error: outcome.err().map(|e| e.to_string()) });
+        let error = job(&stop, &report).err().map(|e| e.to_string());
+        let jobs = app.state::<Jobs>();
+        lock(&jobs.running).remove(&id);
+        let _ = app.emit("backup-done", DoneEvent { id, error: error.clone() });
+        let _ = jobs.ends.send((id, error)); // fails when no task waits
     });
     id
 }
@@ -1150,7 +1170,7 @@ pub async fn start_backup(app: AppHandle, name: String, request: BackupRequest) 
     }))
 }
 
-/// Starts a restore. Safe mode applies; see [`crate::safety::check`].
+/// Starts a restore. Safe mode applies.
 #[tauri::command]
 pub async fn start_restore(
     app: AppHandle,
@@ -1159,26 +1179,29 @@ pub async fn start_restore(
     confirmed: bool,
     unlock: Option<crate::safety::Unlock>,
 ) -> Result<u64> {
-    if let Some(saved) = mongo_saved(&app, &name)? {
+    restore(&app, name, request, Consent::Asked { confirmed, unlock }).await
+}
+
+pub(super) async fn restore(app: &AppHandle, name: String, request: RestoreRequest, consent: Consent) -> Result<u64> {
+    if let Some(saved) = mongo_saved(app, &name)? {
         let job = crate::nosql::mongo::open_for_job(saved).await?;
-        crate::safety::check(job.saved.safety, false, confirmed, unlock.as_ref(), job.password.as_ref()).await?;
+        consent.check(job.saved.safety, job.password.as_ref()).await?;
         if request.database.trim().is_empty() {
             return Err(Error::Invalid("choose the database to restore into"));
         }
         let dump = open_dump(&request.path)?;
         let tools = mongo_tools(request.tools.as_deref(), &job.server).await?;
         let uri = mongo_uri(&job.saved, job.tunnel.as_ref().map(|t| t.port))?;
-        let secret = MongoSecret::write(&crate::dir(&app)?, job.password.as_ref())?;
+        let secret = MongoSecret::write(&crate::dir(app)?, job.password.as_ref())?;
         let cmd = mongo_command(&tools, Role::Archive, &uri, secret.as_ref(), &request.database, &request.flags)?;
         let tunnel = job.tunnel;
-        return Ok(start(&app, move |stop, report| {
+        return Ok(start(app, move |stop, report| {
             let _kept = (tunnel, secret);
             run_tool(cmd, Feed::In(dump), stop, report)
         }));
     }
-    let mut live = crate::open_saved(&app.state::<crate::Open>(), &crate::dir(&app)?, &name).await?;
-    let (level, password) = (live.saved.safety, live.password.as_ref());
-    crate::safety::check(level, false, confirmed, unlock.as_ref(), password).await?;
+    let mut live = crate::open_saved(&app.state::<crate::Open>(), &crate::dir(app)?, &name).await?;
+    consent.check(live.saved.safety, live.password.as_ref()).await?;
     if matches!(live.saved.kind, Engine::Duckdb | Engine::Mssql | Engine::Clickhouse | Engine::Libsql | Engine::D1) {
         return Err(no_backup_tool(live.saved.kind));
     }
@@ -1187,7 +1210,7 @@ pub async fn start_restore(
         let Some(mut to) = conn.into_sqlite() else {
             return Err(Error::Invalid("not a SQLite connection"));
         };
-        return Ok(start(&app, move |stop, report| {
+        return Ok(start(app, move |stop, report| {
             restore_sqlite(&request.path, password.as_ref(), &mut to, stop, report)
         }));
     }
@@ -1215,7 +1238,7 @@ pub async fn start_restore(
         live.conn.query(&sql).await?;
     }
     let tunnel = live.tunnel.take();
-    Ok(start(&app, move |stop, report| {
+    Ok(start(app, move |stop, report| {
         let _tunnel = tunnel;
         run_tool(cmd, Feed::In(dump), stop, report)
     }))

@@ -9,6 +9,7 @@ import type { Dialect } from "./grid/copy";
 import { dropDraft, initStructure, saveStructure, sidebarMenu, tableMenu } from "./database/structure";
 import { openBackup, openRestore } from "./database/backup";
 import { openSync } from "./database/sync";
+import { openTasks } from "./database/tasks";
 import { openProcesses } from "./database/processes";
 import { openUsers } from "./database/users";
 import "./assistant/mcp"; // adds Settings › MCP before the settings tabs are wired below
@@ -945,6 +946,7 @@ addCommands([
   { id: "backup", label: "Backup…", menu: "Tools", when: () => hasTools() && dumps(S.active!), run: () => openBackup(S.active!, S.info?.database) },
   { id: "restore", label: "Restore…", menu: "Tools", when: () => hasTools() && dumps(S.active!), run: () => openRestore(S.active!, S.info?.database, confirmDialog) },
   { id: "sync-database", label: "Sync Database…", menu: "Tools", when: () => hasTools() && syncs(S.active!), run: () => openSync(S.active!, S.info?.database, confirmDialog) },
+  { id: "tasks", label: "Scheduled Tasks…", menu: "Tools", run: () => openTasks() },
   { id: "diagram", label: "Show Diagram", menu: "Tools", when: sqlTools, run: () => showDiagram() },
   { id: "processes", label: "Process List", menu: "Tools", keys: ["Mod+Period"], when: () => hasTools() && hasProcesses(S.active!),
     sep: true, run: () => openProcesses(S.active!, confirmDialog) },

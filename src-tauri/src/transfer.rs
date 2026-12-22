@@ -4,4 +4,5 @@ pub(crate) mod backup;
 pub(crate) mod export;
 pub(crate) mod import;
 pub(crate) mod jobs;
+pub(crate) mod tasks;
 pub(crate) mod xlsx;

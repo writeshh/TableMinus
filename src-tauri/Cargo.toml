@@ -68,7 +68,8 @@ aes-gcm = { version = "0.11", default-features = false, features = ["aes", "allo
 # Plugins run in QuickJS, with no file, network or app access but what app/plugins.rs gives them.
 rquickjs = "0.14"
 tokio-util = { version = "0.7.20", features = ["compat"] }
-chrono = { version = "0.4.45", default-features = false, features = ["std"] }
+# clock: local time for scheduled tasks.
+chrono = { version = "0.4.45", default-features = false, features = ["std", "clock", "serde"] }
 tiberius = { version = "0.13.0", default-features = false, features = ["tds73", "rustls", "rust_decimal", "chrono"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 # MongoDB's official driver (bson 2 through compat-3-0-0, rustls with ring as the rest of the app).

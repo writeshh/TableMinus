@@ -3,9 +3,10 @@
 import { invoke } from "../ipc";
 import { listen } from "@tauri-apps/api/event";
 import { open as openFileDialog, save as saveFileDialog } from "@tauri-apps/plugin-dialog";
-import { el, revealButton } from "../dom";
+import { connName, el, revealButton } from "../dom";
 import { jobsPanel, notify } from "./jobs";
 import { guarded } from "../shell/safety";
+import { scheduleTask } from "./tasks";
 
 export type Conn = { name: string; kind: string };
 export type Confirm = (text: string, okLabel: string) => Promise<boolean>;
@@ -26,6 +27,8 @@ export const pick = (input: HTMLInputElement, onPick: () => void) => {
   return el("span", { className: "pick" }, input, b);
 };
 export const option = (value: string, label = value) => el("option", { value, textContent: label });
+/** The folder of a file's path, or "" when none is chosen. */
+export const folderOf = (path: string) => path.replace(/[\\/][^\\/]*$/, "");
 const fileName = (path: string) => path.split(/[\\/]/).pop() ?? path;
 
 /** The client-tools picker: every version found, the one matching the server chosen, and Choose… for others. */
@@ -46,7 +49,9 @@ export function toolsPicker(setup: Setup) {
     select.value = path;
     hint.hidden = true;
   };
-  return { node: row("Tools", el("span", { className: "pick" }, select, choose)), hint, value: () => select.value || null };
+  return { node: row("Tools", el("span", { className: "pick" }, select, choose)), hint, value: () => select.value || null,
+    /** For a task: null for the matching version, which is found again at each run, as an update moves it. */
+    later: () => (setup.matched !== null && select.value === setup.tools[setup.matched].dir ? null : select.value || null) };
 }
 
 export async function loadSetup(c: Conn, setStatus: (t: string, k?: "" | "busy" | "error" | "done") => void) {
@@ -85,7 +90,8 @@ export async function openBackup(c: Conn, database?: string | null) {
   const cancel = el("button", { type: "button", textContent: "Cancel" });
   const start = el("button", { type: "button", className: "primary", textContent: "Start backup", disabled: true });
   cancel.onclick = () => d.close();
-  footer.append(el("span", { className: "spacer" }), cancel, start);
+  const later = el("button", { type: "button", textContent: "Schedule…", disabled: true });
+  footer.append(later, el("span", { className: "spacer" }), cancel, start);
   d.showModal();
 
   const ext = () => (lite ? ".sqlite" : mongo ? ".archive" : format.value === "custom" ? ".dump" : ".sql") + (gzip.checked && !lite ? ".gz" : "");
@@ -108,7 +114,13 @@ export async function openBackup(c: Conn, database?: string | null) {
     tools = toolsPicker(setup);
     db.closest("label")!.after(tools.node, tools.hint);
   }
-  start.disabled = false;
+  start.disabled = later.disabled = false;
+  later.onclick = () => {
+    d.close();
+    const database = lite ? "" : db.value;
+    scheduleTask({ kind: "backup", connection: connName(c.name), database, tools: tools?.later() ?? null, contents: contents.value, format: format.value, gzip: gzip.checked,
+      flags: flags.value, folder: path.value ? folderOf(path.value) : "", keep: 7 }, `Back up ${database || connName(c.name)}`);
+  };
   start.onclick = async () => {
     if (!path.value) await choosePath();
     if (!path.value) return;
@@ -142,7 +154,8 @@ export async function openRestore(c: Conn, database: string | null | undefined, 
   const cancel = el("button", { type: "button", textContent: "Cancel" });
   const start = el("button", { type: "button", className: "danger", textContent: "Restore…", disabled: true });
   cancel.onclick = () => d.close();
-  footer.append(el("span", { className: "spacer" }), cancel, start);
+  const later = el("button", { type: "button", textContent: "Schedule…", disabled: true });
+  footer.append(later, el("span", { className: "spacer" }), cancel, start);
   d.showModal();
 
   async function chooseFile() {
@@ -163,7 +176,15 @@ export async function openRestore(c: Conn, database: string | null | undefined, 
     tools = toolsPicker(setup);
     target.append(tools.node, tools.hint);
   }
-  start.disabled = false;
+  start.disabled = later.disabled = false;
+  later.onclick = async () => {
+    if (!path.value) await chooseFile();
+    if (!path.value) return;
+    if (!lite && !into.value) return setStatus("A task restores into a database that exists.", "error");
+    d.close();
+    const database = lite ? "" : into.value;
+    scheduleTask({ kind: "restore", connection: connName(c.name), database, tools: tools?.later() ?? null, flags: flags.value, path: path.value }, `Restore ${database || connName(c.name)}`);
+  };
   start.onclick = async () => {
     if (!path.value) await chooseFile();
     if (!path.value) return;

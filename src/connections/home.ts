@@ -13,6 +13,7 @@ import { connect } from "../workspace/workspaces";
 import { withVault } from "../shell/vault";
 import { openBackup, openRestore } from "../database/backup";
 import { openSync } from "../database/sync";
+import { openTasks } from "../database/tasks";
 import { openProcesses } from "../database/processes";
 import { setRecent } from "../shell/menu";
 
@@ -192,6 +193,7 @@ function launcherMenu(): MenuItem[] {
     ["New Connection…", openPicker],
     ["New Group…", async () => (await launcher.editGroup()) && refresh()],
     ["Manage Tags…", () => launcher.manageTags(refresh)],
+    ["Scheduled Tasks…", () => openTasks()],
     "-",
     ["Find Local Databases…", findLocal],
     ["Import from URL…", importFromUrl],

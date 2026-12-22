@@ -16,7 +16,7 @@ use connect::{discover, launcher, ssh, store};
 use nosql::{cassandra, dynamo, elastic, mongo, redis};
 use safety::readonly;
 use sql::{browse, catalog, db, ddl, diagram, objects, processes, rows, structure, users};
-use transfer::{backup, jobs};
+use transfer::{backup, jobs, tasks};
 
 /// What `cargo fuzz` drives (`fuzz/fuzz_targets/read_only.rs`): safe mode's read-only check on arbitrary text, for
 /// every engine. Built only with `--cfg fuzzing`, which cargo-fuzz sets, so the app's surface stays as it is.
@@ -295,7 +295,13 @@ async fn save_connection(
         elastic.remove_all(name).await;
         cassandra.remove_all(name).await;
     }
-    store::save(&dir, conn, password.as_ref(), ssh_password.as_ref(), previous.as_deref())
+    let name = conn.name.clone();
+    store::save(&dir, conn, password.as_ref(), ssh_password.as_ref(), previous.as_deref())?;
+    if let Some(old) = previous.filter(|p| *p != name) {
+        // The connection is saved either way; a task left behind says at its next run that it's gone.
+        let _ = tasks::rename_connection(&dir, &old, &name);
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -978,6 +984,7 @@ pub fn run() -> tauri::Result<()> {
         .manage(open.clone())
         .manage(prefs.clone())
         .manage(backup::Jobs::default())
+        .manage(tasks::Running::default())
         .manage(processes::Sessions::default())
         .manage(jobs::Jobs::default())
         .manage(acp::Agents::default())
@@ -991,6 +998,7 @@ pub fn run() -> tauri::Result<()> {
         .setup(|app| {
             secrets::init(&app.path().app_config_dir()?);
             tauri::async_runtime::spawn(keep_alive(app.handle().clone()));
+            tauri::async_runtime::spawn(tasks::scheduler(app.handle().clone()));
             tauri::async_runtime::spawn(passcode::lock_at_startup(open.clone()));
             mcp::setup(app.handle(), open, prefs)?;
             Ok(())
@@ -1111,6 +1119,13 @@ pub fn run() -> tauri::Result<()> {
             backup::cancel_backup,
             backup::sync::sync_plan,
             backup::sync::start_sync,
+            tasks::tasks,
+            tasks::save_task,
+            tasks::enable_task,
+            tasks::delete_task,
+            tasks::run_task,
+            app::login::opens_at_login,
+            app::login::open_at_login,
             processes::processes,
             processes::kill_process,
             processes::close_processes,

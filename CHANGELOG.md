@@ -12,6 +12,10 @@ version in `src-tauri/tauri.conf.json`.
 - New: a connection can get its password from a shell command, for short-lived tokens such as those of
   `aws rds generate-db-auth-token`. Choose "From a command" beside the password. The command runs again for each new
   sign-in: a connect, a reconnect, a backup, an import or an export. Its output is never saved.
+- New: scheduled tasks. Click Schedule… in Backup, Restore or Sync Database to run it every hour, day, week or month.
+  A task can keep only its newest files, run a shell script before and after, and catch up on a missed run. Tools ›
+  Scheduled Tasks… lists them, with Run now, pause, edit and delete. Tasks run while the app is open and unlocked; it
+  can open at login. A task that overwrites a database asks once, when you save it.
 - New: Tools › Sync Database… copies chosen tables, or a whole database, from one PostgreSQL, MySQL or MariaDB server to
   another. A review shows which tables are created, replaced or deleted before anything runs, and the target can be
   backed up first. On PostgreSQL a sync that fails or is cancelled leaves the target as it was. It needs the server's

@@ -43,7 +43,7 @@ flowchart LR
 | Folder | Holds |
 | --- | --- |
 | `sql/` | `db.rs` (`Conn`), `driver/` (one file per SQL engine), and what the UI does on them: catalog, browse, rows, DDL, structure, objects, diagram, processes, users |
-| `transfer/` | export, import, backup and restore, database sync (`backup/sync.rs`), and the background jobs that run them |
+| `transfer/` | export, import, backup and restore, database sync (`backup/sync.rs`), scheduled tasks (`tasks.rs`), and the background jobs that run them |
 | `nosql/` | Redis, MongoDB, DynamoDB, Elasticsearch, Cassandra and their sessions |
 | `connect/` | saved connections and the launcher, SSH tunnels, TLS settings, discovery |
 | `safety/` | safe mode (`safety.rs`) and its read-only check (`safety/readonly.rs`) |
@@ -56,7 +56,7 @@ A new engine goes in `sql/driver/` or, when it isn't SQL, in `nosql/` (see [feat
 
 - **`lib.rs` is the only surface the UI can call.** Every `#[tauri::command]` is registered in one `generate_handler!` list. The webview runs with `withGlobalTauri: false` and a strict CSP (`tauri.conf.json`); capabilities are limited to window close/drag and the open/save dialogs (`capabilities/default.json`).
 - **Errors** are one `error::Error` enum (thiserror). They serialize as `{ code, message }`; `code` is set only for the errors the UI acts on (`confirm`, `password`, `disconnected`, `vault_locked`…). `src/ipc.ts` turns them into `AppError`, and the UI branches on `codeOf(e)`, never on message text.
-- **Events** go from Rust to the UI for long work: `job-progress`/`job-done` (imports, exports), `backup-progress`/`backup-done`, `connection-lost` (keep-alive), `acp` (agent streaming), `mcp` (approvals and activity), `opened` (files and links the OS hands the app).
+- **Events** go from Rust to the UI for long work: `job-progress`/`job-done` (imports, exports), `backup-progress`/`backup-done`, `task-started`/`task-done` (scheduled tasks), `connection-lost` (keep-alive), `acp` (agent streaming), `mcp` (approvals and activity), `opened` (files and links the OS hands the app).
 
 ## SQL engines: `Conn`, `Driver`, `Dialect`
 
@@ -88,6 +88,7 @@ flowchart TB
 - **Passcode lock:** `Open.locked`; while set, `Open::get` and the other session maps refuse every request, the MCP server's included. The app starts locked until it knows whether a passcode is set.
 - **Keep-alive:** a 30 s loop pings idle connections and emits `connection-lost` for ones that don't answer. Busy connections are skipped.
 - **Background jobs** (exports, imports, backups, the process list) open a **connection of their own**, so the workspace stays usable and a job can be cancelled independently.
+- **Scheduled tasks** run inside the app: `transfer/tasks.rs` looks for due ones every 20 seconds and starts the same jobs as the windows do. There is no background service. While the passcode lock is on, due tasks wait.
 
 ## A query's path
 
@@ -112,7 +113,7 @@ Details: [features/safe-mode.md](features/safe-mode.md).
   | `workspace/` | the workspace on screen (`state.ts`), workspaces and their tabs, table tabs, running SQL, history, favorites, the sidebar, filters, column layout |
   | `grid/` | result grids, editing, cell editors, the virtual body, row detail, staged changes, copying, the results strip |
   | `editor/` | the SQL editor, statement parsing, text transforms, the SQL viewer |
-  | `database/` | structure, objects, the ER diagram, users, processes, backup, sync, import and export, jobs |
+  | `database/` | structure, objects, the ER diagram, users, processes, backup, sync, scheduled tasks, import and export, jobs |
   | `nosql/` | Redis and the document engines (`docview.ts` with an adapter each) |
   | `metrics/` | metrics boards and charts |
   | `extend/` | plugins and custom scripts (with the worker that runs them) |

@@ -16,6 +16,7 @@ The config folder is Tauri's `app_config_dir` for the identifier `dev.ritesh.dbm
 | `ai-chats.json` | Assistant chats per connection | History folder |
 | `settings.json` | Settings, themes, column layouts, other remembered UI choices | Settings folder |
 | `locations.json` | Which of the folders above are moved, e.g. to iCloud Drive or Dropbox | Always the config folder |
+| `tasks.json` | Scheduled tasks: schedule, options, scripts, last run, and what the user approved for tasks that write | Always the config folder: they name one machine's folders and scripts |
 | `mcp.json` | MCP server settings, access tokens (as SHA-256 hashes), activity | Always the config folder: tokens belong to one machine |
 | `mcp-bridge.json` | The port and token the stdio bridge uses; mode 0600; written while the server runs | Always the config folder |
 | `plugins.json`, `plugins/<id>/` | Installed plugins and their files | Always the config folder |
@@ -68,7 +69,7 @@ The `dev.ritesh.dbmanager` names predate the TableMinus name and must stay: rena
 
 ## Rules not visible in the field names
 
-- A connection's name is its identity across files, the keychain and sessions. Renaming goes through `save_connection` with `previous`, which drops open sessions under both names so the next connect uses the new settings.
+- A connection's name is its identity across files, the keychain and sessions. Renaming goes through `save_connection` with `previous`, which drops open sessions under both names so the next connect uses the new settings, and renames it in `tasks.json`.
 - Changing a connection's safety level away from a Safe level wants that connection's password, in the form as on the toolbar lock (`may_change_safety`).
 - Duplicating a connection copies its keychain secrets; "Copy as URL" never includes the password.
 - Discovery saves new connections under free names with the Local tag, never replaces existing ones, and puts nothing in the keychain.

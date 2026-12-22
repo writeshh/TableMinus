@@ -7,6 +7,7 @@ use super::{
 };
 use crate::Live;
 use crate::error::{Error, Result};
+use crate::safety::Consent;
 use crate::sql::catalog::ItemKind;
 use crate::sql::db::{Conn, Dialect, Engine};
 use serde::{Deserialize, Serialize};
@@ -46,28 +47,29 @@ end $wipe$;
 ";
 
 /// One database of a saved connection.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Side {
-    connection: String,
-    database: String,
+    pub connection: String,
+    pub database: String,
     /// The tools' folder; None picks the installed version matching the server.
-    tools: Option<PathBuf>,
+    pub tools: Option<PathBuf>,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SyncRequest {
-    source: Side,
-    target: Side,
+    pub source: Side,
+    pub target: Side,
     /// Create the target database first.
-    create: bool,
+    pub create: bool,
     /// The tables to copy; None copies the whole database and drops what only the target has.
-    tables: Option<Vec<String>>,
-    /// The target's tables that the user saw would be replaced or deleted. Any other loss stops the sync.
-    losses: BTreeSet<String>,
+    pub tables: Option<Vec<String>>,
+    /// The target's tables that the user saw would be replaced or deleted. Any other loss stops the sync. None for a
+    /// scheduled one, which was agreed to whatever the target holds by then.
+    pub losses: Option<BTreeSet<String>>,
     /// Where to back up the target first.
-    backup: Option<PathBuf>,
+    pub backup: Option<PathBuf>,
 }
 
 /// A table, or something else that holds a table's name, in one of the databases.
@@ -230,13 +232,17 @@ pub async fn start_sync(
     confirmed: bool,
     unlock: Option<crate::safety::Unlock>,
 ) -> Result<u64> {
+    sync(&app, request, Consent::Asked { confirmed, unlock }).await
+}
+
+pub(in crate::transfer) async fn sync(app: &AppHandle, request: SyncRequest, consent: Consent) -> Result<u64> {
     let (source, target) = (&request.source, &request.target);
-    let (mut from, mut to) = tokio::try_join!(open_side(&app, source, true), open_side(&app, target, !request.create))?;
-    crate::safety::check(to.saved.safety, false, confirmed, unlock.as_ref(), to.password.as_ref()).await?;
+    let (mut from, mut to) = tokio::try_join!(open_side(app, source, true), open_side(app, target, !request.create))?;
+    consent.check(to.saved.safety, to.password.as_ref()).await?;
     let job = prepare(&mut from, &mut to, &request).await?;
     // ponytail: the tools sign in with the password read now; a token that expires during a long dump fails the write.
     let tunnels = (from.tunnel.take(), to.tunnel.take()); // the tools connect through them
-    Ok(start(&app, move |stop, report| {
+    Ok(start(app, move |stop, report| {
         let _tunnels = tunnels;
         job.run(stop, report)
     }))
@@ -277,7 +283,7 @@ async fn prepare(from: &mut Live, to: &mut Live, r: &SyncRequest) -> Result<Sync
         }
     }
     let losses = plan.losses(r.tables.as_deref());
-    if let Some(new) = losses.difference(&r.losses).next() {
+    if let Some(new) = r.losses.as_ref().and_then(|seen| losses.difference(seen).next()) {
         return Err(Error::Tool(format!(
             "The target changed since the review: {new} would be replaced or deleted too. Review the sync again."
         )));
@@ -541,7 +547,7 @@ mod tests {
             target: side(target),
             create: false,
             tables: tables.map(|t| t.iter().map(ToString::to_string).collect()),
-            losses: losses.iter().map(ToString::to_string).collect(),
+            losses: Some(losses.iter().map(ToString::to_string).collect()),
             backup: None,
         }
     }

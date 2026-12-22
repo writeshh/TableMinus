@@ -6,8 +6,9 @@ import { save as saveFileDialog } from "@tauri-apps/plugin-dialog";
 import { connName, el } from "../dom";
 import { syncs, type Saved } from "../connections/engines";
 import { guarded } from "../shell/safety";
-import { addJob, loadSetup, modal, option, pick, row, toolsPicker, type Confirm, type Setup } from "./backup";
+import { addJob, folderOf, loadSetup, modal, option, pick, row, toolsPicker, type Confirm, type Setup } from "./backup";
 import { losses, summary, type Plan } from "./sync-plan";
+import { scheduleTask } from "./tasks";
 
 /** Connections that `c` can sync with. The backend tells MySQL from MariaDB by the server itself. */
 const family = (c: { kind: string }) => (c.kind === "postgres" ? "postgres" : "mysql");
@@ -47,6 +48,7 @@ function side(label: string, connections: Saved[], made: boolean, changed: () =>
     node: el("div", { className: "sync-side" }, row(label, el("span", { className: "pick" }, conn, db, newName)), toolsRow),
     server: () => setup?.server ?? "",
     value: () => ({ connection: conn.value, database: isNew() ? newName.value.trim() : db.value, tools: tools?.value() ?? null }),
+    later: () => tools?.later() ?? null,
     ready: () => setup !== null && (db.value !== "" || newName.value.trim() !== ""),
   };
 }
@@ -65,7 +67,8 @@ export async function openSync(c: Saved, database: string | null | undefined, co
   const cancel = el("button", { type: "button", textContent: "Cancel" });
   const go = el("button", { type: "button", className: "primary", textContent: "Review", disabled: true });
   cancel.onclick = () => d.close();
-  footer.append(el("span", { className: "spacer" }), cancel, go);
+  const later = el("button", { type: "button", textContent: "Schedule…", hidden: true });
+  footer.append(later, el("span", { className: "spacer" }), cancel, go);
   d.showModal();
 
   let connections: Saved[];
@@ -83,7 +86,7 @@ export async function openSync(c: Saved, database: string | null | undefined, co
   /** A changed side makes the review out of date. */
   const changed = () => {
     plan = null;
-    review.hidden = true;
+    review.hidden = later.hidden = true;
     go.textContent = "Review";
     go.className = "primary";
     go.disabled = !from.ready() || !to.ready();
@@ -125,7 +128,7 @@ export async function openSync(c: Saved, database: string | null | undefined, co
     const lose = losses(plan, picked()).length > 0;
     go.textContent = lose ? "Sync…" : "Sync";
     go.className = lose ? "danger" : "primary";
-    go.disabled = !whole() && !chosen.size;
+    go.disabled = later.disabled = !whole() && !chosen.size;
   }
   what.onchange = draw;
   backup.onchange = () => (path.closest("label")!.hidden = !backup.checked);
@@ -148,6 +151,7 @@ export async function openSync(c: Saved, database: string | null | undefined, co
       path.value = "";
       backupRow.hidden = create; // nothing in it to keep
       review.hidden = false;
+      later.hidden = create; // a task needs a target that exists
       setStatus("");
       draw();
     } catch (e) {
@@ -177,6 +181,12 @@ export async function openSync(c: Saved, database: string | null | undefined, co
       go.disabled = false;
     }
   }
+  later.onclick = () => {
+    const [source, target] = [{ ...from.value(), tools: from.later() }, { ...to.value(), tools: to.later() }];
+    d.close();
+    const folder = backup.checked && path.value ? folderOf(path.value) : null;
+    scheduleTask({ kind: "sync", source, target, tables: whole() ? null : [...chosen], folder, keep: 7 }, `Sync ${target.database}`);
+  };
   go.onclick = () => (plan ? run(plan) : showPlan());
 
   from.conn.value = connName(c.name);
