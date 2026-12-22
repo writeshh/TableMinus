@@ -128,7 +128,29 @@ export function gridTable(r: QueryResult, offset: number, sorting?: RenderOption
     tr.append(el("td", { className: "hint", colSpan: r.columns.length + 1, textContent: "No rows." }));
   }
   drawn.set(r, table);
+  shownIn.set(table, { r, offset, options: sorting });
   return table;
+}
+
+const shownIn = new WeakMap<HTMLTableElement, { r: QueryResult; offset: number; options?: RenderOptions }>();
+
+/** The grid on screen: the one with the selection when several are, else the first. Undefined when none is (a
+ *  chart, messages, a structure). */
+export function gridOnScreen() {
+  const chosen = selection && drawn.get(selection.r);
+  const tables = chosen?.isConnected ? [chosen] : [...$("out").querySelectorAll("table")];
+  return tables.map((t) => shownIn.get(t)).find((g) => !!g);
+}
+
+/** Selects one cell of `r` and scrolls to it; with no rows, only scrolls to the column. */
+export function goToCell(r: QueryResult, ri: number, ci: number) {
+  const table = drawn.get(r);
+  if (!table?.isConnected) return;
+  const body = table.tBodies[0];
+  if (!vgrid.rowCount(body)) return table.tHead?.rows[0].cells[ci + 1]?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  selection = { r, anchor: [ri, ci], focus: [ri, ci], table: shownIn.get(table)?.options?.table };
+  vgrid.reveal($("out"), body, ri)?.cells[ci + 1]?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  paintSelection();
 }
 
 /** A block of cells, from the anchor (first click) to the focus (Shift-click or drag end), inclusive. */

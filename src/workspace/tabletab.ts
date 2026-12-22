@@ -14,7 +14,7 @@ import { arrange, layoutCss, loadLayout, moveColumn, saveLayout } from "./column
 import { dropDraft, showSql, showStructure } from "../database/structure";
 import * as grid from "../grid/grid-edit";
 import { confirmDialog, menuClose, openPopover, type MenuItem } from "../shell/dialogs";
-import { paintSelection, render, selectedRows, type ForeignKey } from "../grid/gridview";
+import { goToCell, paintSelection, render, selectedRows, type ForeignKey } from "../grid/gridview";
 import { redraw } from "./workspaces";
 import { guarded } from "../shell/safety";
 
@@ -286,6 +286,30 @@ export function applyLayout(tab: Tab) {
     const n = tab.layout.hidden.length;
     $("columns-button").textContent = n ? `Columns (${n} hidden)` : "Columns";
   }
+}
+
+/** Shows a hidden column again. */
+export function showColumn(tab: TableTab, column: string) {
+  if (!tab.layout.hidden.includes(column)) return;
+  tab.layout.hidden = tab.layout.hidden.filter((c) => c !== column);
+  saveLayout(S.active!.name, tab.table, tab.layout);
+  applyLayout(tab);
+}
+
+/** Loads the page that holds row `row` of the table (from 0) and selects its cell in column `ci`. */
+export async function goToRow(tab: TableTab, row: number, ci: number) {
+  if (!(await okToDiscard(tab))) return;
+  const before = tab.offset;
+  tab.offset = row - (row % settings.pageSize);
+  await loadTable(tab);
+  if (tab.error || !tab.result) return;
+  if (!tab.result.rows[row - tab.offset]) {
+    // The total wasn't known, or was only an estimate.
+    note(`There is no row ${(row + 1).toLocaleString()}`, "error");
+    tab.offset = before;
+    return void loadTable(tab);
+  }
+  if (current() === tab) goToCell(tab.result, row - tab.offset, ci);
 }
 
 function resizeColumn(tab: TableTab, column: string, width: number | null, done: boolean) {

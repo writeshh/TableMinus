@@ -21,6 +21,7 @@ The brand palette:
 - **Launcher:** searchable connection list, groups with icons, tags, status colours, Recent. Double-click connects.
 - **Workspace:** left sidebar (Items / History / Search), item tabs (tables, SQL), optional split pane, row-detail sidebar (Space), assistant pane (⌥⌘4), console (⇧⌘C). Sidebar, editor/results split, console and row detail are resizable and remember their sizes.
 - **Menu bar** mirrors TablePlus (File, Edit, View, Navigate, Connection, Tools, Window, Help), built from the command list. Items that don't apply are greyed out. Every command can be rebound in Settings › Shortcuts.
+- **Jump** (⌘L, `workspace/jump.ts`): Open Anything's box over the grid on screen, for a column, a row number or a value in the loaded rows. It selects the cell, so the arrow keys go on from there.
 
 ## States
 

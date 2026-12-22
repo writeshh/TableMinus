@@ -1,5 +1,5 @@
 // Open Anything (⌘P): one search box over tables, views and other items, SQL tabs, workspaces and app commands.
-// Arrow keys move, Enter opens, Esc closes.
+// Arrow keys move, Enter opens, Esc closes. Jump (workspace/jump.ts) uses the same box over a grid.
 import { el } from "../dom";
 import { rank } from "./fuzzy";
 
@@ -14,19 +14,26 @@ export type Item = {
 
 const SHOWN = 200; // a database with thousands of tables still draws quickly
 
+/** An item with the positions of its label's characters that match. */
+type Match = { item: Item; at: number[] };
+
 /** Opens the palette over `items`, built now so it reflects the workspace as it is. */
-export function openAnything(items: Item[]) {
-  const input = el("input", { type: "search", placeholder: "Open a table, view, SQL tab or command…", autocomplete: "off" });
+export const openAnything = (items: Item[]) =>
+  openPalette("Open a table, view, SQL tab or command…", (query) => rank(query, items, (i) => i.label));
+
+/** A search box over what `find` gives for the text typed, best first. */
+export function openPalette(placeholder: string, find: (query: string) => Match[]) {
+  const input = el("input", { type: "search", placeholder, autocomplete: "off" });
   const list = el("ul", { className: "anything-list" });
   list.setAttribute("role", "listbox");
   const d = el("dialog", { className: "anything" }, input, list);
   document.body.append(d);
   d.addEventListener("close", () => d.remove());
   let pick = 0;
-  let shown: { item: Item; at: number[] }[] = [];
+  let shown: Match[] = [];
 
   const draw = () => {
-    shown = rank(input.value, items, (i) => i.label).slice(0, SHOWN);
+    shown = find(input.value).slice(0, SHOWN);
     pick = Math.min(pick, Math.max(0, shown.length - 1));
     list.replaceChildren(
       ...shown.map(({ item, at }, i) => {
@@ -63,7 +70,8 @@ export function openAnything(items: Item[]) {
   input.onkeydown = (e) => {
     if (e.key === "ArrowDown") pick = Math.min(shown.length - 1, pick + 1);
     else if (e.key === "ArrowUp") pick = Math.max(0, pick - 1);
-    else if (e.key === "Enter") return e.preventDefault(), choose(pick);
+    // Stopped here: the box is closed by the time it would reach the grid, whose Enter edits the selected cell.
+    else if (e.key === "Enter") return e.preventDefault(), e.stopPropagation(), choose(pick);
     else return;
     e.preventDefault();
     mark();

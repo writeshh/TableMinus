@@ -6,6 +6,9 @@ version in `src-tauri/tauri.conf.json`.
 
 ## Unreleased
 
+- New: Navigate › Jump to Column, Row or Value… (⌘L, or ⌃G on a Mac) goes to a column, a row number or a value in
+  the loaded rows, on tables and SQL results. A hidden column is shown again, and a row on another page of a table
+  loads that page.
 - New: a connection can get its password from a shell command, for short-lived tokens such as those of
   `aws rds generate-db-auth-token`. Choose "From a command" beside the password. The command runs again for each new
   sign-in: a connect, a reconnect, a backup, an import or an export. Its output is never saved.

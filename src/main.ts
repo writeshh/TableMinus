@@ -66,13 +66,14 @@ import {
   renderTableTab, showFilters, showPending, toggleFilters,
 } from "./workspace/tabletab";
 import {
-  copySelection, copyText, drawn, fillCell, initGridView, paintSelection, selectedBlock, selectedRows, selection,
+  copySelection, copyText, drawn, fillCell, gridOnScreen, initGridView, paintSelection, selectedBlock, selectedRows, selection,
   setSelection, syncDetail,
 } from "./grid/gridview";
 import { findLocal, homeNote, initHome, refresh, saved, showRecent, toolsMenu } from "./connections/home";
 import { dumps, hasProcesses, managesUsers } from "./connections/engines";
 import { sqlKind } from "./editor/statements";
 import { initHistory } from "./workspace/history";
+import { openJump } from "./workspace/jump";
 import { initDbPicker, openDbPicker } from "./connections/dbpicker";
 import { importFromUrl, initConnForm } from "./connections/connform";
 import { DEFAULT_SETTINGS } from "./shell/settings-defaults";
@@ -878,6 +879,8 @@ addCommands([
   { id: "reload-tab", label: "Reload Current Tab", menu: "View", keys: ["Mod+KeyR"], when: inWorkspace, sep: true, run: reloadTab },
   { id: "open-anything", label: "Open Anything", menu: "Navigate", keys: ["Mod+KeyP"], when: inWorkspace,
     run: () => openAnything(anythingItems()) },
+  { id: "jump", label: "Jump to Column, Row or Value…", menu: "Navigate", keys: isMac ? ["Mod+KeyL", "Ctrl+KeyG"] : ["Mod+KeyL"],
+    when: () => inWorkspace() && !ownView() && !!gridOnScreen(), run: openJump },
   { id: "find-items", label: "Find Items in Sidebar…", menu: "Navigate", keys: ["Mod+Shift+KeyF"], when: inWorkspace,
     run: () => (showSide("items"), $("filter").focus()) },
   { id: "search-database", label: "Search in Database…", menu: "Navigate", when: inWorkspace, run: () => showSide("search") },
