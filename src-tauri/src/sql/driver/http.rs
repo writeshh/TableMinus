@@ -3,10 +3,12 @@
 
 use crate::connect::tls::{Tls, TlsMode};
 use crate::error::{Error, Result};
+use base64::Engine as _;
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::{Request, header};
 use hyper_util::rt::TokioIo;
+use ring::signature::{KeyPair, RsaKeyPair};
 use tokio::net::TcpStream;
 
 /// Where requests go: the server's name (for TLS and the `Host` header), and where the socket connects, which is a
@@ -134,4 +136,37 @@ pub fn bearer(token: &str) -> Result<header::HeaderValue> {
         .map_err(|_| Error::Invalid("the token has characters a request header can't hold"))?;
     v.set_sensitive(true);
     Ok(v)
+}
+
+/// The RSA key in a PEM text: PKCS#8 (`PRIVATE KEY`) or PKCS#1 (`RSA PRIVATE KEY`). Line breaks may be missing, as a
+/// password field drops them.
+pub fn rsa_key(pem: &str) -> Result<RsaKeyPair> {
+    let bad = Error::Invalid("this isn't an RSA private key in PEM");
+    let Some((label, rest)) = pem.split_once("-----BEGIN ").and_then(|(_, r)| r.split_once("-----")) else {
+        return Err(bad);
+    };
+    let body = rest.split_once("-----END").map_or(rest, |(b, _)| b);
+    if label.contains("ENCRYPTED") || body.contains("ENCRYPTED") {
+        return Err(Error::Invalid(
+            "the private key has a passphrase; decrypt it first (openssl pkcs8 -in key.p8 -out plain.p8) and paste that",
+        ));
+    }
+    let body: String = body.split_whitespace().collect();
+    let der = base64::engine::general_purpose::STANDARD.decode(body).map_err(|_| bad)?;
+    let key = if label.starts_with("RSA") { RsaKeyPair::from_der(&der) } else { RsaKeyPair::from_pkcs8(&der) };
+    key.map_err(|_| Error::Invalid("this isn't an RSA private key of 2048 to 4096 bits"))
+}
+
+/// A JWT with `claims`, signed with `key` (RS256).
+pub fn signed_jwt(key: &RsaKeyPair, claims: &serde_json::Value) -> Result<String> {
+    let b64url = |bytes: &[u8]| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes);
+    let unsigned = format!("{}.{}", b64url(br#"{"alg":"RS256","typ":"JWT"}"#), b64url(claims.to_string().as_bytes()));
+    let mut signature = vec![0; key.public_key().modulus_len()];
+    key.sign(&ring::signature::RSA_PKCS1_SHA256, &ring::rand::SystemRandom::new(), unsigned.as_bytes(), &mut signature)
+        .map_err(|_| Error::Invalid("the private key couldn't sign the sign-in request"))?;
+    Ok(format!("{unsigned}.{}", b64url(&signature)))
+}
+
+pub fn urlencode(s: &str) -> String {
+    url::form_urlencoded::byte_serialize(s.as_bytes()).collect()
 }

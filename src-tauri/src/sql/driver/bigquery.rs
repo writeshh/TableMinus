@@ -10,13 +10,12 @@
 // rows inside a transaction (BigQuery keys aren't enforced); real BigQuery sessions (`createSession`) would allow it.
 
 use super::clickhouse::split_statements;
-use super::http::{Endpoint, bearer, https_connector};
+use super::http::{Endpoint, bearer, https_connector, rsa_key, signed_jwt, urlencode};
 use super::{Driver, Results, RowSink, Stopper, first_word};
 use crate::connect::tls::{Tls, TlsMode};
 use crate::error::{Error, Result};
 use crate::sql::db::Dialect;
 use async_trait::async_trait;
-use base64::Engine as _;
 use hyper::{Method, header};
 use secrecy::{ExposeSecret, SecretString};
 use serde_json::{Map, Value, json};
@@ -77,10 +76,6 @@ pub fn from_text(mark: &str, data_type: &str) -> Result<String> {
         }
         _ => format!("cast({mark} as {data_type})"),
     })
-}
-
-fn b64url(bytes: &[u8]) -> String {
-    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
 }
 
 /// A TIMESTAMP (microseconds since 1970) as BigQuery's console writes it.
@@ -190,14 +185,7 @@ impl Auth {
         let key: ServiceKey = serde_json::from_str(key_json.expose_secret()).map_err(|_| {
             Error::Invalid("the password must be a service account's JSON key, as Google Cloud gives it")
         })?;
-        let pem = key.private_key.expose_secret();
-        let body: String =
-            pem.lines().filter(|l| !l.starts_with("-----")).collect::<String>().split_whitespace().collect();
-        let der = base64::engine::general_purpose::STANDARD
-            .decode(body)
-            .map_err(|_| Error::Invalid("the key's private_key isn't a PEM private key"))?;
-        let key_pair = ring::signature::RsaKeyPair::from_pkcs8(&der)
-            .map_err(|_| Error::Invalid("the key's private_key isn't an RSA key in PKCS#8"))?;
+        let key_pair = rsa_key(key.private_key.expose_secret())?;
         let checked = Tls { mode: TlsMode::VerifyFull, ..tls.clone() };
         let endpoint = Endpoint::new("Google sign-in", TOKEN_HOST, 443, https_connector(&checked)?, None);
         Ok(Auth { endpoint, email: key.client_email, key: key_pair, token: None })
@@ -206,18 +194,7 @@ impl Auth {
     /// The signed JWT that asks Google for an access token, issued at `now` (seconds) and good for an hour.
     fn assertion(&self, now: i64) -> Result<String> {
         let claims = json!({ "iss": self.email, "scope": SCOPE, "aud": format!("https://{TOKEN_HOST}/token"), "iat": now, "exp": now + 3600 });
-        let unsigned =
-            format!("{}.{}", b64url(br#"{"alg":"RS256","typ":"JWT"}"#), b64url(claims.to_string().as_bytes()));
-        let mut signature = vec![0; self.key.public().modulus_len()];
-        self.key
-            .sign(
-                &ring::signature::RSA_PKCS1_SHA256,
-                &ring::rand::SystemRandom::new(),
-                unsigned.as_bytes(),
-                &mut signature,
-            )
-            .map_err(|_| Error::Invalid("the service account key couldn't sign the sign-in request"))?;
-        Ok(format!("{unsigned}.{}", b64url(&signature)))
+        signed_jwt(&self.key, &claims)
     }
 
     /// The `Authorization` header, from a token that's still good for a minute, or a new one.
@@ -576,10 +553,6 @@ pub fn create_sql(name: &str, table: &Value) -> String {
         lines.push(format!("  PRIMARY KEY ({}) NOT ENFORCED", key.join(", ")));
     }
     format!("CREATE TABLE {t} (\n{}\n){};", lines.join(",\n"), described(table["description"].as_str()))
-}
-
-fn urlencode(s: &str) -> String {
-    url::form_urlencoded::byte_serialize(s.as_bytes()).collect()
 }
 
 #[async_trait]
