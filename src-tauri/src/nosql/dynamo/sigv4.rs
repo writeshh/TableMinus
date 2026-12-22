@@ -1,6 +1,10 @@
-//! AWS Signature Version 4, for the `DynamoDB` API: a canonical request, a string to sign and an HMAC-SHA256 chain
+//! AWS Signature Version 4, for the JSON APIs of `DynamoDB` and Athena: a canonical request, a string to sign and an HMAC-SHA256 chain
 //! from the secret key. Small enough to keep here rather than pull in the AWS SDK.
 
+use crate::error::{Error, Result};
+use hyper::header::{self, HeaderName, HeaderValue};
+use secrecy::{ExposeSecret, SecretString};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::fmt::Write;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -84,6 +88,57 @@ pub fn authorization(
         .fold(hmac(format!("AWS4{secret}").as_bytes(), date.as_bytes()), |k, part| hmac(&k, part.as_bytes()));
     let signature = hex(&hmac(&key, to_sign.as_bytes()));
     format!("AWS4-HMAC-SHA256 Credential={access_key}/{scope}, SignedHeaders={signed}, Signature={signature}")
+}
+
+/// An access key, with the session token temporary ones come with.
+pub struct Keys {
+    pub id: String,
+    pub secret: SecretString,
+    pub token: Option<SecretString>,
+}
+
+/// The headers of a signed POST of `body` to `/` on `host`, which asks a JSON API of AWS for `target`.
+pub fn json_headers(
+    host: &str,
+    target: &str,
+    content_type: &str,
+    keys: &Keys,
+    region: &str,
+    service: &str,
+    body: &[u8],
+) -> Result<Vec<(HeaderName, HeaderValue)>> {
+    let (amz_date, date) = amz_date(SystemTime::now());
+    let mut headers =
+        vec![("content-type", content_type), ("host", host), ("x-amz-date", &amz_date), ("x-amz-target", target)];
+    if let Some(token) = &keys.token {
+        headers.push(("x-amz-security-token", token.expose_secret()));
+    }
+    let signed = Request { method: "POST", path: "/", query: "", headers: &headers, body };
+    let auth = authorization(&signed, &keys.id, keys.secret.expose_secret(), region, service, (&amz_date, &date));
+    let value = |v: &str| {
+        let mut value = HeaderValue::from_str(v)
+            .map_err(|_| Error::Invalid("the access key has characters a header can't hold"))?;
+        value.set_sensitive(true);
+        Ok::<_, Error>(value)
+    };
+    // The client sets Host itself.
+    let mut out = vec![(header::AUTHORIZATION, value(&auth)?)];
+    for (name, v) in headers.into_iter().filter(|(name, _)| *name != "host") {
+        out.push((HeaderName::from_static(name), value(v)?));
+    }
+    Ok(out)
+}
+
+/// A JSON API's answer, or what its error says: `Kind: message`.
+pub fn answer(status: u16, bytes: &[u8]) -> std::result::Result<Value, String> {
+    let answer: Value =
+        serde_json::from_slice(bytes).unwrap_or_else(|_| json!({ "message": String::from_utf8_lossy(bytes) }));
+    if (200..300).contains(&status) {
+        return Ok(answer);
+    }
+    let kind = answer.get("__type").and_then(Value::as_str).and_then(|t| t.rsplit('#').next()).unwrap_or("error");
+    let message = answer.get("message").or_else(|| answer.get("Message")).and_then(Value::as_str).unwrap_or("");
+    Err(format!("{kind}: {message}").trim_end_matches(": ").to_string())
 }
 
 #[cfg(test)]

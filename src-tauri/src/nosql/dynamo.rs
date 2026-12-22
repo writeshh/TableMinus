@@ -12,12 +12,10 @@ use crate::error::{Error, Result};
 use crate::safety::{self, Unlock};
 use crate::sql::db::Engine;
 use crate::sql::driver::http::{Endpoint, https_connector};
-use hyper::header::{self, HeaderName, HeaderValue};
-use secrecy::{ExposeSecret, SecretString};
+use secrecy::SecretString;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
-use std::time::SystemTime;
 use tauri::{AppHandle, State};
 
 /// An answer holds a page of items: `DynamoDB` caps one at 1 MB, so this is plenty.
@@ -28,8 +26,7 @@ const MAX_TABLES: usize = 10_000;
 pub(crate) struct Session {
     endpoint: Endpoint,
     region: String,
-    access_key: String,
-    secret: SecretString,
+    keys: sigv4::Keys,
     /// Shown as the server: `DynamoDB Local` or `DynamoDB (us-east-1)`.
     server: String,
     encrypted: bool,
@@ -62,51 +59,17 @@ impl Session {
     /// Calls `action` (`ListTables`, `ExecuteStatement`…) with `body`, and returns its answer.
     async fn call(&self, action: &str, body: &Value) -> Result<Value> {
         let body = body.to_string().into_bytes();
-        let (amz_date, date) = sigv4::amz_date(SystemTime::now());
-        let target = format!("DynamoDB_20120810.{action}");
-        let host = self.endpoint.host_header();
-        let content_type = "application/x-amz-json-1.0";
-        let signed = sigv4::Request {
-            method: "POST",
-            path: "/",
-            query: "",
-            headers: &[
-                ("content-type", content_type),
-                ("host", &host),
-                ("x-amz-date", &amz_date),
-                ("x-amz-target", &target),
-            ],
-            body: &body,
-        };
-        let auth = sigv4::authorization(
-            &signed,
-            &self.access_key,
-            self.secret.expose_secret(),
+        let headers = sigv4::json_headers(
+            &self.endpoint.host_header(),
+            &format!("DynamoDB_20120810.{action}"),
+            "application/x-amz-json-1.0",
+            &self.keys,
             &self.region,
             "dynamodb",
-            (&amz_date, &date),
-        );
-        let value = |v: &str| {
-            HeaderValue::from_str(v).map_err(|_| Error::Invalid("the access key has characters a header can't hold"))
-        };
-        let mut auth = value(&auth)?;
-        auth.set_sensitive(true);
-        let headers = [
-            (header::CONTENT_TYPE, value(content_type)?),
-            (HeaderName::from_static("x-amz-date"), value(&amz_date)?),
-            (HeaderName::from_static("x-amz-target"), value(&target)?),
-            (header::AUTHORIZATION, auth),
-        ];
+            &body,
+        )?;
         let (status, bytes) = self.endpoint.post("/", &headers, body, MAX_ANSWER).await?;
-        let answer: Value =
-            serde_json::from_slice(&bytes).unwrap_or_else(|_| json!({ "message": String::from_utf8_lossy(&bytes) }));
-        if !(200..300).contains(&status) {
-            let kind =
-                answer.get("__type").and_then(Value::as_str).and_then(|t| t.rsplit('#').next()).unwrap_or("error");
-            let message = answer.get("message").or_else(|| answer.get("Message")).and_then(Value::as_str).unwrap_or("");
-            return Err(Error::Dynamo(format!("{kind}: {message}").trim_end_matches(": ").to_string()));
-        }
-        Ok(answer)
+        sigv4::answer(status, &bytes).map_err(Error::Dynamo)
     }
 
     async fn tables(&self) -> Result<Vec<String>> {
@@ -160,8 +123,11 @@ async fn open_session(saved: Saved, secret: Option<SecretString>, ssh_secret: Op
     let s = Session {
         endpoint,
         region,
-        access_key,
-        secret: secret.clone().unwrap_or_else(|| SecretString::from(String::new())),
+        keys: sigv4::Keys {
+            id: access_key,
+            secret: secret.clone().unwrap_or_else(|| SecretString::from(String::new())),
+            token: None,
+        },
         server,
         encrypted,
         saved,
