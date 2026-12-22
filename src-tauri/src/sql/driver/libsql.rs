@@ -82,9 +82,9 @@ fn inside_trigger(so_far: &str) -> bool {
         || (matches!(words.get(1).map(String::as_str), Some("temp" | "temporary"))
             && words.get(2).map(String::as_str) == Some("trigger"));
     let end = so_far.trim_end();
-    let ended = end.len() >= 3
-        && end[end.len() - 3..].eq_ignore_ascii_case("end")
-        && !end[..end.len() - 3].ends_with(|c: char| c.is_alphanumeric() || c == '_');
+    // The trigger's END follows a semicolon; the END of a CASE doesn't.
+    let body = end.len().checked_sub(3).and_then(|n| end.split_at_checked(n));
+    let ended = body.is_some_and(|(b, last)| last.eq_ignore_ascii_case("end") && b.trim_end().ends_with(';'));
     trigger && !ended
 }
 
@@ -433,6 +433,13 @@ mod tests {
                 " select [a;b], `c;`, \"d;\" from t",
             ]
         );
+    }
+
+    #[test]
+    fn split_statements_should_not_end_a_trigger_at_the_end_of_a_case() {
+        let sql = "create trigger t after insert on a begin update a set b = case when 1 then 2 end; delete from c; end; select 2";
+        let parts = split_statements(sql);
+        assert_eq!((parts.len(), parts[1].trim()), (2, "select 2"));
     }
 
     #[test]

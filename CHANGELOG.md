@@ -19,6 +19,7 @@ version in `src-tauri/tauri.conf.json`.
   because the statements after those could then do harm.
 - Changed: startup scripts find tools installed with Homebrew (`/opt/homebrew/bin`, `/usr/local/bin`) when the app
   starts from the Dock.
+- Fixed: on libSQL and Turso, a trigger with a `CASE … END;` in its body was cut there.
 - Fixed: the matched letters in Open Anything were spaced apart.
 
 ## 2.0.0
