@@ -1,7 +1,8 @@
 // Run with `node --test 'src/**/*.test.ts'`. Part of `npm run check`.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { fillParams, findParams, sourceTable, splitStatements, statementAt } from "./statements.ts";
+import { readFileSync } from "node:fs";
+import { fillParams, findParams, sourceTable, splitStatements, statementAt, type Dialect } from "./statements.ts";
 
 const texts = (sql: string, d: "postgres" | "mysql" | "sqlite" = "postgres") => splitStatements(sql, d).map((s) => s.text);
 
@@ -75,12 +76,12 @@ test("sourceTable refuses what doesn't map onto one table's rows", () => {
   assert.equal(sourceTable("update people set a = 1", tables), null);
 });
 
-test("keeps an Oracle PL/SQL block whole, its last semicolon included, until its slash", () => {
-  const sql = "create table t (a number);\nCREATE OR REPLACE PROCEDURE p AS\nBEGIN\n  NULL;\nEND;\n/\nselect 1 / 2 from dual;\nbegin\n  null;\nend;";
-  assert.deepEqual(splitStatements(sql, "oracle").map((s) => s.text), [
-    "create table t (a number)",
-    "CREATE OR REPLACE PROCEDURE p AS\nBEGIN\n  NULL;\nEND;",
-    "select 1 / 2 from dual",
-    "begin\n  null;\nend;",
-  ]);
-});
+// The import's splitter runs the same cases (src-tauri/src/transfer/import.rs).
+const cases: { name: string; engine: Dialect; sql: string; statements: string[] }[] = JSON.parse(readFileSync(new URL("./split-cases.json", import.meta.url), "utf8"));
+for (const c of cases) {
+  test(`splits ${c.name}`, () => {
+    const all = splitStatements(c.sql, c.engine);
+    assert.deepEqual(all.map((s) => s.text), c.statements);
+    assert.deepEqual(all.map((s) => c.sql.slice(s.from, s.to)), c.statements, "the offsets match");
+  });
+}

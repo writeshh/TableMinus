@@ -3,7 +3,7 @@
 
 use crate::error::{Error, Result};
 use crate::sql::db::{Conn, Dialect, Engine};
-use crate::sql::driver::skip_comments;
+use crate::sql::driver::{first_word, skip_comments};
 use crate::transfer::jobs::{Job, Progress};
 use serde::{Deserialize, Serialize};
 use std::fs::File;
@@ -432,61 +432,217 @@ enum State {
     Dollar(String),
 }
 
-/// Splits SQL at semicolons outside strings, quoted names, comments and dollar quotes, fed a line at a time.
-/// The same rules as the editor's splitter (editor/statements.ts).
-// ponytail: MySQL's DELIMITER command (mysqldump's routines and triggers) isn't understood; files using it
-// need the MySQL client.
+/// Splits SQL at semicolons outside strings, quoted names, comments and dollar quotes, fed a line at a time. The body
+/// of a trigger or a procedure stays whole; `MySQL`'s `DELIMITER`, SQL Server's `GO` and Oracle's `/` lines count.
+/// The same rules as the editor's splitter (editor/statements.ts), and both run the cases in editor/split-cases.json.
 struct Splitter {
+    engine: Engine,
     mysql: bool,
-    postgres: bool,
     state: State,
     buf: String,
     /// The statement so far holds more than whitespace and comments.
     code: bool,
+    /// What ends a statement: `;` unless `MySQL`'s `DELIMITER` says otherwise.
+    delimiter: String,
+    blocks: Blocks,
+}
+
+/// The code of one statement so far, as far as it tells whether a semicolon ends it.
+#[derive(Default)]
+struct Blocks {
+    /// The first words, in lowercase.
+    head: Vec<String>,
+    /// The word being read, and the one before it.
+    word: String,
+    last: String,
+    /// The word being read follows a `.` or `@`, so it's a name.
+    name: bool,
+    /// How many `BEGIN`s and `CASE`s have no `END` yet.
+    depth: usize,
+    parens: usize,
+}
+
+/// Enough words to find what a CREATE makes, past `OR REPLACE` and `MySQL`'s `DEFINER`.
+const HEAD: usize = 20;
+
+impl Blocks {
+    fn feed(&mut self, c: char, engine: Engine) {
+        if c.is_alphanumeric() || c == '_' {
+            self.word.extend(c.to_lowercase());
+            return;
+        }
+        self.end_word(engine);
+        self.name = matches!(c, '.' | '@');
+        match c {
+            '(' => self.parens += 1,
+            ')' => self.parens = self.parens.saturating_sub(1),
+            _ => {}
+        }
+    }
+
+    fn end_word(&mut self, engine: Engine) {
+        if self.word.is_empty() {
+            return;
+        }
+        let word = std::mem::take(&mut self.word);
+        if self.head.len() < HEAD {
+            self.head.push(word.clone());
+        }
+        if std::mem::take(&mut self.name) {
+            self.last.clear();
+            return;
+        }
+        match (self.last.as_str(), word.as_str()) {
+            ("begin", "tran" | "transaction" | "distributed" | "dialog" | "conversation") => {
+                self.depth = self.depth.saturating_sub(1);
+            }
+            ("end", "case") => {}
+            ("begin", "atomic") if engine == Engine::Postgres => self.depth += 1,
+            (_, "begin") if engine == Engine::Postgres => {} // a name, unless ATOMIC follows
+            // `END IF` closes an IF, which wasn't counted, so it gives back what its END took.
+            ("end", "if" | "while" | "loop" | "repeat" | "for" | "conversation") | (_, "begin" | "case") => {
+                self.depth += 1;
+            }
+            (_, "end") => self.depth = self.depth.saturating_sub(1),
+            _ => {}
+        }
+        self.last = word;
+    }
+
+    /// Whether a semicolon here is part of the statement.
+    fn open(&self, engine: Engine) -> bool {
+        let first = self.head.first().map_or("", String::as_str);
+        match engine {
+            Engine::Oracle => {
+                routine(engine, &self.head)
+                    || (matches!(first, "begin" | "declare") && self.head.get(1).is_none_or(|w| w != "transaction"))
+            }
+            Engine::Mssql => {
+                routine(engine, &self.head) || (matches!(first, "if" | "while" | "begin") && self.depth > 0)
+            }
+            Engine::Postgres => {
+                (routine(engine, &self.head) && self.depth > 0)
+                    || (first == "create" && self.head.iter().take(4).any(|w| w == "rule") && self.parens > 0)
+            }
+            _ => routine(engine, &self.head) && self.depth > 0,
+        }
+    }
+}
+
+/// What a CREATE or ALTER can make besides those, which may be named after them.
+const OTHERS: [&str; 13] = [
+    "table",
+    "view",
+    "index",
+    "database",
+    "schema",
+    "sequence",
+    "user",
+    "role",
+    "type",
+    "partition",
+    "synonym",
+    "login",
+    "statistics",
+];
+
+/// Whether a statement starting with the words `head` makes something with a body of statements.
+fn routine(engine: Engine, head: &[String]) -> bool {
+    let verbs: &[&str] = match engine {
+        Engine::Oracle | Engine::Postgres => &["create"],
+        _ => &["create", "alter"],
+    };
+    let kinds: &[&str] = match engine {
+        Engine::Oracle => &["procedure", "function", "package", "trigger", "type"],
+        Engine::Mssql => &["proc", "procedure", "function", "trigger"],
+        Engine::Postgres => &["procedure", "function"],
+        _ => &["procedure", "function", "trigger", "event"],
+    };
+    head.first().is_some_and(|w| verbs.contains(&w.as_str()))
+        && head[1..]
+            .iter()
+            .map(String::as_str)
+            .find(|w| kinds.contains(w) || OTHERS.contains(w))
+            .is_some_and(|w| kinds.contains(&w))
 }
 
 impl Splitter {
     fn new(engine: Engine) -> Splitter {
         Splitter {
+            engine,
             mysql: matches!(engine, Engine::Mysql | Engine::Mariadb),
-            postgres: engine == Engine::Postgres,
             state: State::Code,
             buf: String::new(),
             code: false,
+            delimiter: ";".into(),
+            blocks: Blocks::default(),
         }
+    }
+
+    /// Ends the statement so far; None when it's only whitespace and comments.
+    fn cut(&mut self) -> Option<String> {
+        self.blocks = Blocks::default();
+        let sql = std::mem::take(&mut self.buf);
+        std::mem::take(&mut self.code).then(|| sql.trim().to_string())
     }
 
     /// The statements `line` completes.
     fn feed(&mut self, line: &str) -> Result<Vec<String>> {
         let mut out = Vec::new();
+        if matches!(self.state, State::Code) {
+            let word = line.trim();
+            if (self.engine == Engine::Mssql && word.eq_ignore_ascii_case("go"))
+                || (self.engine == Engine::Oracle && word == "/")
+            {
+                out.extend(self.cut());
+                return Ok(out);
+            }
+            let mut words = line.split_whitespace();
+            if self.mysql
+                && !self.code
+                && words.next().is_some_and(|w| w.eq_ignore_ascii_case("delimiter"))
+                && let Some(d) = words.next()
+            {
+                self.delimiter = d.to_string();
+                self.cut();
+                return Ok(out);
+            }
+        }
         let mut i = 0;
         while let Some(c) = line[i..].chars().next() {
             let rest = &line[i..];
             let mut step = c.len_utf8();
             match &self.state {
                 State::Code => {
+                    let ends = rest.starts_with(self.delimiter.as_str());
+                    if ends {
+                        self.blocks.end_word(self.engine);
+                    }
+                    if ends && (self.delimiter != ";" || !self.blocks.open(self.engine)) {
+                        out.extend(self.cut());
+                        i += self.delimiter.len();
+                        continue;
+                    }
+                    let before = self.code;
+                    self.code = true;
                     if rest.starts_with("--") || (self.mysql && c == '#') {
                         self.state = State::LineComment;
+                        self.code = before;
                     } else if rest.starts_with("/*") {
                         self.state = State::BlockComment;
                         step = 2;
-                    } else if c == ';' {
-                        if self.code {
-                            out.push(self.buf.trim().to_string());
-                        }
-                        self.buf.clear();
-                        self.code = false;
-                        i += 1;
-                        continue;
-                    } else if let Some(tag) = dollar_tag(rest).filter(|_| self.postgres) {
+                        self.code = before || (self.mysql && rest.starts_with("/*!")); // MySQL runs what's in it
+                    } else if let Some(tag) = dollar_tag(rest).filter(|_| self.engine == Engine::Postgres) {
                         step = tag.len();
                         self.state = State::Dollar(tag.to_string());
-                        self.code = true;
                     } else if ['\'', '"', '`'].contains(&c) {
                         self.state = State::Quote(c);
-                        self.code = true;
-                    } else if !c.is_whitespace() {
-                        self.code = true;
+                    } else {
+                        self.code = before || !c.is_whitespace();
+                        self.blocks.feed(c, self.engine);
+                    }
+                    if !matches!(self.state, State::Code) {
+                        self.blocks.end_word(self.engine);
                     }
                 }
                 State::LineComment => {
@@ -526,8 +682,8 @@ impl Splitter {
     }
 
     /// The last statement, when the file doesn't end with a semicolon.
-    fn finish(self) -> Option<String> {
-        self.code.then(|| self.buf.trim().to_string())
+    fn finish(mut self) -> Option<String> {
+        self.cut()
     }
 }
 
@@ -539,45 +695,21 @@ fn dollar_tag(s: &str) -> Option<&str> {
     ok.then(|| &s[..end + 2])
 }
 
-/// Whether statements after `sql`, which failed, could do harm: they may be pieces of it, because [`Splitter`] cuts
-/// the body of a trigger or a procedure at its semicolons and doesn't know `DELIMITER` or `COPY … FROM stdin` data,
-/// or they may be meant for the database it failed to switch to.
+/// Whether statements after `sql`, which failed, could do harm: they may be meant for the database it failed to switch
+/// to, be the data of a `COPY … FROM stdin`, or be pieces of a block [`Splitter`] doesn't keep whole.
 fn needed_by_the_next(engine: Engine, sql: &str) -> bool {
-    match engine {
-        Engine::Postgres => {
-            sql.lines().any(|l| l.starts_with("\\c ") || l.starts_with("\\connect")) || {
-                let words = words(sql, usize::MAX);
-                match words.first().map_or("", String::as_str) {
-                    "copy" => words.iter().any(|w| w == "stdin"),
-                    // Other bodies are in quotes, which the splitter keeps whole.
-                    "create" => words.iter().any(|w| w == "atomic") || words.iter().take(4).any(|w| w == "rule"),
-                    _ => false,
-                }
-            }
+    let words = words(sql, usize::MAX);
+    let has = |list: &[&str]| words.iter().any(|w| list.contains(&w.as_str()));
+    match words.first().map_or("", String::as_str) {
+        "copy" if engine == Engine::Postgres => has(&["stdin"]),
+        _ if engine == Engine::Postgres => sql.lines().any(|l| l.starts_with("\\c ") || l.starts_with("\\connect")),
+        "use" | "declare" | "if" | "while" | "for" | "loop" | "else" | "end" => true,
+        // A batch needs no semicolons, so any line can start a statement.
+        _ if engine == Engine::Mssql => sql.lines().any(|l| first_word(l) == "use"),
+        // These two have bodies that are an IF or a loop, with no BEGIN to keep them whole.
+        _ if matches!(engine, Engine::Mysql | Engine::Mariadb | Engine::Bigquery) => {
+            routine(engine, &words) && !has(&["begin"]) && has(&["then", "while", "loop", "repeat"])
         }
-        // `GO` ends a batch without a semicolon, so any line can start a statement.
-        Engine::Mssql => opens_a_body(sql) || sql.lines().any(opens_a_body),
-        _ => opens_a_body(sql),
-    }
-}
-
-/// Whether `sql` starts like a statement that holds others, or one that switches database.
-fn opens_a_body(sql: &str) -> bool {
-    let words = words(sql, 20);
-    let mut rest = words.iter().map(String::as_str);
-    match rest.next().unwrap_or("") {
-        "delimiter" | "declare" | "if" | "while" | "for" | "loop" | "end" | "use" => true,
-        "begin" => !matches!(
-            rest.next(),
-            None | Some("transaction" | "tran" | "work" | "immediate" | "deferred" | "exclusive" | "concurrent")
-        ),
-        "create" | "alter" => rest
-            .find_map(|w| match w {
-                "trigger" | "procedure" | "proc" | "function" | "package" | "event" | "type" => Some(true),
-                "table" | "view" | "index" | "database" | "schema" | "sequence" | "user" | "role" => Some(false),
-                _ => None,
-            })
-            .unwrap_or(false),
         _ => false,
     }
 }
@@ -916,34 +1048,44 @@ mod tests {
     }
 
     #[test]
-    fn sql_import_told_to_go_on_should_not_run_the_body_of_a_failed_trigger() {
+    fn sql_import_should_never_run_the_body_of_a_trigger() {
         tauri::async_runtime::block_on(async {
             let mut c = db().await;
+            let trigger = "create trigger t after insert on people begin\n select 1;\ndelete from people;\nend;\n";
             let p = file(
                 "trigger.sql",
-                "insert into people values (1, 'a', null);\nselec 1;\ncreate trigger t after insert on people begin\n\
-                 select 1;\ndelete from people;\nend;\n",
+                &format!(
+                    "insert into people values (1, 'a', null);\n{trigger}{trigger}insert into people values (2, 'b', null);"
+                ),
             );
             let job = Job::quiet();
-            let err = super::run_sql(&mut c, Engine::Sqlite, &p, true, &job).await.unwrap_err();
-            assert!(err.to_string().starts_with("statement 3: "), "{err}");
-            assert_eq!(job.failures().count, 1, "the failure before it is still reported");
-            assert_eq!(rows(&mut c).await.len(), 1, "the trigger's DELETE didn't run");
+            assert_eq!(super::run_sql(&mut c, Engine::Sqlite, &p, true, &job).await.unwrap(), 3);
+            assert_eq!(job.failures().count, 1, "the second trigger is there already");
+            assert_eq!(rows(&mut c).await.len(), 0, "the trigger ran on the last insert");
         });
+    }
+
+    /// The editor's splitter runs the same cases (editor/statements.test.ts).
+    #[test]
+    fn splitter_should_split_the_cases_it_shares_with_the_editor() {
+        let cases: Vec<serde_json::Value> =
+            serde_json::from_str(include_str!("../../../src/editor/split-cases.json")).unwrap();
+        for c in cases {
+            let engine: Engine = serde_json::from_value(c["engine"].clone()).unwrap();
+            let wanted: Vec<&str> = c["statements"].as_array().unwrap().iter().map(|s| s.as_str().unwrap()).collect();
+            assert_eq!(split(engine, c["sql"].as_str().unwrap()), wanted, "{}", c["name"]);
+        }
     }
 
     #[test]
     fn only_a_failure_the_next_statements_need_should_stop_an_import() {
         let stops = [
-            (Engine::Mysql, "# routines\nDELIMITER"),
-            (Engine::Mysql, "CREATE DEFINER=`root`@`%` PROCEDURE p() BEGIN delete from t"),
-            (Engine::Mysql, "use other"),
-            (Engine::Mssql, "insert into t values (1)\nGO\nCREATE OR ALTER PROC p AS BEGIN delete from t"),
-            (Engine::Oracle, "create or replace package body p is x number"),
-            (Engine::Oracle, "begin delete from t"),
+            (Engine::Mysql, "# note\nuse other"),
+            (Engine::Mysql, "create procedure p() if 1 then select 1"),
+            (Engine::Mssql, "insert into t values (1)\nuse other"),
+            (Engine::Mssql, "declare @a int = 1"),
             (Engine::Postgres, "COPY public.t (a) FROM stdin"),
             (Engine::Postgres, "\\connect other\n\ncreate table t(a int)"),
-            (Engine::Postgres, "create function f() returns int begin atomic select 1"),
         ];
         for (engine, sql) in stops {
             assert!(super::needed_by_the_next(engine, sql), "{sql}");
@@ -951,14 +1093,64 @@ mod tests {
         let goes_on = [
             (Engine::Mysql, "create table event(a int)"),
             (Engine::Mysql, "insert into t values ('begin; if')"),
+            (Engine::Mysql, "create procedure p() begin if 1 then select 1; end if; end"),
             (Engine::Sqlite, "begin transaction"),
-            (Engine::Mssql, "alter table t add a int"),
+            (Engine::Mssql, "create proc p as delete from a; delete from b;"),
             (Engine::Postgres, "create function f() returns int as $$ begin return 1; end $$ language plpgsql"),
-            (Engine::Postgres, "create trigger t after insert on a execute function f()"),
+            (Engine::Postgres, "end"),
         ];
         for (engine, sql) in goes_on {
             assert!(!super::needed_by_the_next(engine, sql), "{sql}");
         }
+    }
+
+    /// A dump with a trigger and a procedure, as mysqldump writes them, goes back in whole.
+    #[test]
+    #[ignore = "needs a local MySQL; creates and drops a scratch database"]
+    fn local_mysql_should_import_a_dump_with_routines() {
+        tauri::async_runtime::block_on(async {
+            let url = "mysql://root@127.0.0.1:3306";
+            let mut c = Conn::open(Engine::Mysql, url, None, &Tls::default(), &Options::default(), None).await.unwrap();
+            let db = format!("dbm_routines_{}", std::process::id());
+            c.query(&format!("create database {db}")).await.unwrap();
+            c.use_database(&db).await.unwrap();
+            let p = file(
+                "routines.sql",
+                "/*!40101 SET NAMES utf8mb4 */;\nCREATE TABLE a (n int);\nINSERT INTO a VALUES (1);\nDELIMITER ;;\n\
+                 /*!50003 CREATE*/ /*!50003 TRIGGER t BEFORE INSERT ON a FOR EACH ROW BEGIN\n set new.n = new.n + 1;\n\
+                 set new.n = new.n * 2;\nEND */;;\nCREATE PROCEDURE p()\nBEGIN\n delete from a;\n delete from a;\nEND ;;\n\
+                 DELIMITER ;\ncreate procedure q() begin if 1 then delete from a; end if; delete from a; end;\n\
+                 INSERT INTO a VALUES (4);\n",
+            );
+            let ran = super::run_sql(&mut c, Engine::Mysql, &p, false, &Job::quiet()).await;
+            let rows = c.query("select group_concat(n order by n) from a").await;
+            c.query(&format!("drop database {db}")).await.unwrap();
+            assert_eq!(ran.unwrap(), 7);
+            assert_eq!(rows.unwrap().rows[0][0].as_deref(), Some("1,10"), "the trigger is there, and no body ran");
+        });
+    }
+
+    #[test]
+    #[ignore = "needs a local Postgres; creates and drops a scratch schema"]
+    fn local_postgres_should_import_bodies_whole() {
+        tauri::async_runtime::block_on(async {
+            let url = "postgres://postgres@127.0.0.1:5432/postgres";
+            let mut c =
+                Conn::open(Engine::Postgres, url, None, &Tls::default(), &Options::default(), None).await.unwrap();
+            let schema = format!("dbm_bodies_{}", std::process::id());
+            let p = file(
+                "bodies.sql",
+                "create table a (n int);\ninsert into a values (1);\n\
+                 create function f() returns void begin atomic delete from a; delete from a; end;\n\
+                 create rule r as on update to a do also (delete from a; delete from a; delete from a);\n",
+            );
+            c.query(&format!("create schema {schema}; set search_path to {schema}")).await.unwrap();
+            let ran = super::run_sql(&mut c, Engine::Postgres, &p, false, &Job::quiet()).await;
+            let rows = c.query("select count(*) from a").await;
+            c.query(&format!("drop schema {schema} cascade")).await.unwrap();
+            assert_eq!(ran.unwrap(), 4);
+            assert_eq!(rows.unwrap().rows[0][0].as_deref(), Some("1"));
+        });
     }
 
     /// Creates and drops a scratch database on the local MySQL.

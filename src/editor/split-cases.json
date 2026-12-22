@@ -1,0 +1,149 @@
+[
+ {
+  "name": "a plain script",
+  "engine": "sqlite",
+  "sql": "select 1;\nselect ';' /* a;b */;\n",
+  "statements": [
+   "select 1",
+   "select ';' /* a;b */"
+  ]
+ },
+ {
+  "name": "a SQLite trigger, with a CASE in its body",
+  "engine": "sqlite",
+  "sql": "create temp trigger t after insert on a begin\n  update a set b = case when 1 then 2 else 3 end;\n  delete from c;\nend;\nselect 1;",
+  "statements": [
+   "create temp trigger t after insert on a begin\n  update a set b = case when 1 then 2 else 3 end;\n  delete from c;\nend",
+   "select 1"
+  ]
+ },
+ {
+  "name": "a column called end is no block",
+  "engine": "sqlite",
+  "sql": "create table a(begin int, \"end\" int);select a.end from a;",
+  "statements": [
+   "create table a(begin int, \"end\" int)",
+   "select a.end from a"
+  ]
+ },
+ {
+  "name": "a MySQL transaction",
+  "engine": "mysql",
+  "sql": "begin;\ndelete from a;\ncommit;",
+  "statements": [
+   "begin",
+   "delete from a",
+   "commit"
+  ]
+ },
+ {
+  "name": "MySQL's DELIMITER",
+  "engine": "mysql",
+  "sql": "DELIMITER $$\nCREATE PROCEDURE p() BEGIN select 1; select '$$'; END$$\ndelimiter ;\nselect 2;",
+  "statements": [
+   "CREATE PROCEDURE p() BEGIN select 1; select '$$'; END",
+   "select 2"
+  ]
+ },
+ {
+  "name": "a MySQL procedure without DELIMITER",
+  "engine": "mysql",
+  "sql": "create definer=`a`@`%` procedure p()\nbegin\n  if 1 then begin select 1; end; end if;\n  case 1 when 1 then select 2; end case;\n  while 0 do select 3; end while;\nend;\nselect 4;",
+  "statements": [
+   "create definer=`a`@`%` procedure p()\nbegin\n  if 1 then begin select 1; end; end if;\n  case 1 when 1 then select 2; end case;\n  while 0 do select 3; end while;\nend",
+   "select 4"
+  ]
+ },
+ {
+  "name": "mysqldump's version comments are statements",
+  "engine": "mysql",
+  "sql": "/* note */;\n/*!40101 SET NAMES utf8 */;\nDELIMITER ;;\n/*!50003 CREATE*/ /*!50003 TRIGGER t BEFORE INSERT ON a FOR EACH ROW BEGIN set new.b = 1; END */;;\nDELIMITER ;\n",
+  "statements": [
+   "/*!40101 SET NAMES utf8 */",
+   "/*!50003 CREATE*/ /*!50003 TRIGGER t BEFORE INSERT ON a FOR EACH ROW BEGIN set new.b = 1; END */"
+  ]
+ },
+ {
+  "name": "a Postgres function with an SQL body",
+  "engine": "postgres",
+  "sql": "create or replace function f() returns int begin atomic select 1; select case when true then 2 end; end;\nselect 3;",
+  "statements": [
+   "create or replace function f() returns int begin atomic select 1; select case when true then 2 end; end",
+   "select 3"
+  ]
+ },
+ {
+  "name": "a Postgres rule",
+  "engine": "postgres",
+  "sql": "create rule r as on delete to a do also (delete from b; delete from c);select 1;",
+  "statements": [
+   "create rule r as on delete to a do also (delete from b; delete from c)",
+   "select 1"
+  ]
+ },
+ {
+  "name": "a Postgres transaction",
+  "engine": "postgres",
+  "sql": "begin;\nselect 1;\nend;\nselect 2",
+  "statements": [
+   "begin",
+   "select 1",
+   "end",
+   "select 2"
+  ]
+ },
+ {
+  "name": "a SQL Server procedure lasts until GO",
+  "engine": "mssql",
+  "sql": "insert into a values (1);\ncreate or alter proc p as delete from a; delete from b;\nGO\nselect 1\ngo\nselect 2; select 3",
+  "statements": [
+   "insert into a values (1)",
+   "create or alter proc p as delete from a; delete from b;",
+   "select 1",
+   "select 2",
+   "select 3"
+  ]
+ },
+ {
+  "name": "a SQL Server block",
+  "engine": "mssql",
+  "sql": "if @@rowcount = 0 begin select 1; select case 1 when 1 then 2 end; end;\nbegin tran;\ndelete from a;\ncommit;",
+  "statements": [
+   "if @@rowcount = 0 begin select 1; select case 1 when 1 then 2 end; end",
+   "begin tran",
+   "delete from a",
+   "commit"
+  ]
+ },
+ {
+  "name": "a SQL Server type or partition function is no routine",
+  "engine": "mssql",
+  "sql": "create type t from int; create partition function f(int) as range left for values (1); select 1;",
+  "statements": [
+   "create type t from int",
+   "create partition function f(int) as range left for values (1)",
+   "select 1"
+  ]
+ },
+ {
+  "name": "GO in a string or a comment is text",
+  "engine": "mssql",
+  "sql": "select '\nGO\n'; /*\nGO\n*/ select 2;",
+  "statements": [
+   "select '\nGO\n'",
+   "/*\nGO\n*/ select 2"
+  ]
+ },
+ {
+  "name": "an Oracle block lasts until its slash",
+  "engine": "oracle",
+  "sql": "create table t (a number);\n-- note\nCREATE OR REPLACE PROCEDURE p AS\nBEGIN\n  NULL;\nEND;\n/\nselect 1 / 2 from dual;\nalter package p compile;\nbegin\n  null;\nend;",
+  "statements": [
+   "create table t (a number)",
+   "-- note\nCREATE OR REPLACE PROCEDURE p AS\nBEGIN\n  NULL;\nEND;",
+   "select 1 / 2 from dual",
+   "alter package p compile",
+   "begin\n  null;\nend;"
+  ]
+ }
+]

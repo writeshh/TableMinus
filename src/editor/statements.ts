@@ -33,48 +33,104 @@ export function codeRanges(sql: string, dialect: Dialect): [number, number][] {
   return ranges;
 }
 
-/** Every non-empty statement, with offsets into `sql` (trailing semicolon excluded, whitespace trimmed). On Oracle a
- *  PL/SQL block keeps its semicolons, its last one included, and ends at a line holding only `/`, as SQL*Plus has it. */
+/** Every non-empty statement, with offsets into `sql` (trailing semicolon excluded, whitespace trimmed). The body of a
+ *  trigger or a procedure stays whole; MySQL's DELIMITER, SQL Server's GO and Oracle's `/` lines count. An Oracle
+ *  PL/SQL block keeps its last semicolon. A `.sql` import splits the same way (src-tauri/src/transfer/import.rs), and
+ *  both run the cases in split-cases.json. */
 export function splitStatements(sql: string, dialect: Dialect): Statement[] {
   const mysql = dialect === "mysql" || dialect === "mariadb";
-  const oracle = dialect === "oracle";
   const out: Statement[] = [];
   let start = 0;
-  const push = (end: number) => {
+  let delimiter = ";";
+  let blocks = new Blocks(dialect);
+  const cut = (end: number, next: number) => {
     const raw = sql.slice(start, end);
     const lead = raw.length - raw.trimStart().length;
     const text = raw.trim();
     if (text && !isOnlyComments(text, mysql)) out.push({ from: start + lead, to: start + lead + text.length, text });
+    start = next;
+    blocks = new Blocks(dialect);
   };
+  const token = /[\p{L}\p{N}_]+|\S/gu;
   for (const [from, to] of codeRanges(sql, dialect)) {
-    for (let i = from; i < to; i++) {
-      const ends = sql[i] === ";" ? !(oracle && plsqlBlock(sql.slice(start, i))) : oracle && sql[i] === "/" && slashLine(sql, i);
-      if (ends) {
-        push(i);
-        start = i + 1;
+    token.lastIndex = Math.max(from, start);
+    for (let m = token.exec(sql); m && m.index < to; m = token.exec(sql)) {
+      const [t, i] = [m[0], m.index];
+      const word = t.toLowerCase();
+      if (sql.startsWith(delimiter, i) && (delimiter !== ";" || !blocks.open())) cut(i, i + delimiter.length);
+      else if ((dialect === "oracle" && t === "/" || dialect === "mssql" && word === "go") && aloneOnLine(sql, i, t)) cut(i, i + t.length);
+      else if (mysql && word === "delimiter" && !blocks.head.length && /^[ \t]+\S/.test(sql.slice(i + t.length, i + t.length + 80))) {
+        const end = lineEnd(sql, i);
+        delimiter = sql.slice(i + t.length, end).trim().split(/\s/)[0];
+        start = end;
+      } else {
+        blocks.feed(t, sql[i - 1]);
+        continue;
       }
+      token.lastIndex = start;
     }
   }
-  push(sql.length);
+  cut(sql.length, sql.length);
   return out;
 }
 
-/** Whether Oracle SQL starts a PL/SQL block: an anonymous one, or CREATE of a procedure, function, package, trigger or
- *  type. `src-tauri/src/driver/oracle.rs` splits scripts the same way. */
-function plsqlBlock(sql: string): boolean {
-  const w = sql.slice(0, 200).trim().toLowerCase().split(/\s+/);
-  if (w[0] === "begin" || w[0] === "declare") return w[1] !== "transaction";
-  if (w[0] !== "create") return false;
-  let k = w[1] === "or" && w[2] === "replace" ? 3 : 1;
-  if (w[k] === "editionable" || w[k] === "noneditionable") k++;
-  return ["procedure", "function", "package", "trigger", "type"].includes(w[k]);
+/** The code of one statement so far, as far as it tells whether a semicolon ends it. */
+class Blocks {
+  /** The first words: enough to find what a CREATE makes, past OR REPLACE and MySQL's DEFINER. */
+  head: string[] = [];
+  private last = "";
+  /** How many BEGINs and CASEs have no END yet. */
+  private depth = 0;
+  private parens = 0;
+  private dialect: Dialect;
+  constructor(dialect: Dialect) {
+    this.dialect = dialect;
+  }
+
+  feed(token: string, before: string | undefined) {
+    if (token === "(") this.parens++;
+    if (token === ")") this.parens = Math.max(0, this.parens - 1);
+    if (!/[\p{L}\p{N}_]/u.test(token)) return;
+    const w = token.toLowerCase();
+    if (this.head.length < 20) this.head.push(w);
+    if (before === "." || before === "@") return void (this.last = ""); // a name
+    const postgres = this.dialect === "postgres";
+    if (this.last === "end" && ["if", "while", "loop", "repeat", "for", "conversation"].includes(w)) this.depth++; // END IF closes an IF, which wasn't counted
+    else if (this.last === "begin" && ["tran", "transaction", "distributed", "dialog", "conversation"].includes(w)) this.depth = Math.max(0, this.depth - 1);
+    else if (postgres ? this.last === "begin" && w === "atomic" : w === "begin") this.depth++;
+    else if (w === "case" && this.last !== "end") this.depth++;
+    else if (w === "end") this.depth = Math.max(0, this.depth - 1);
+    this.last = w;
+  }
+
+  /** Whether a semicolon here is part of the statement. */
+  open(): boolean {
+    const [first, second] = this.head;
+    const routine = isRoutine(this.head, this.dialect);
+    if (this.dialect === "oracle") return routine || ((first === "begin" || first === "declare") && second !== "transaction");
+    if (this.dialect === "mssql") return routine || (["if", "while", "begin"].includes(first) && this.depth > 0);
+    if (this.dialect === "postgres" && first === "create" && this.head.slice(0, 4).includes("rule")) return this.parens > 0;
+    return routine && this.depth > 0;
+  }
 }
 
-/** Whether the `/` at `at` is alone on its line. */
-function slashLine(sql: string, at: number): boolean {
-  const lineStart = sql.lastIndexOf("\n", at - 1) + 1;
-  const end = sql.indexOf("\n", at);
-  return sql.slice(lineStart, end < 0 ? sql.length : end).trim() === "/";
+const OTHER_KINDS = ["table", "view", "index", "database", "schema", "sequence", "user", "role", "type", "partition", "synonym", "login", "statistics"];
+
+/** Whether a statement starting with the words `head` makes something with a body of statements. */
+function isRoutine(head: string[], dialect: Dialect): boolean {
+  if (head[0] !== "create" && (head[0] !== "alter" || dialect === "oracle" || dialect === "postgres")) return false;
+  const kinds =
+    dialect === "oracle" ? ["procedure", "function", "package", "trigger", "type"]
+    : dialect === "mssql" ? ["proc", "procedure", "function", "trigger"]
+    : dialect === "postgres" ? ["procedure", "function"]
+    : ["procedure", "function", "trigger", "event"];
+  const kind = head.slice(1).find((w) => kinds.includes(w) || OTHER_KINDS.includes(w));
+  return !!kind && kinds.includes(kind);
+}
+
+/** Whether `text` at `at` is alone on its line. */
+function aloneOnLine(sql: string, at: number, text: string): boolean {
+  return sql.slice(sql.lastIndexOf("\n", at - 1) + 1, lineEnd(sql, at)).trim() === text;
 }
 
 /** The statement the cursor is in; between statements, the one just before the cursor (else the next one). */
@@ -159,7 +215,7 @@ function dollarEnd(sql: string, i: number, tag: string) {
 
 function isOnlyComments(text: string, mysql: boolean) {
   const stripped = text
-    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .replace(mysql ? /\/\*(?!!)[\s\S]*?\*\//g : /\/\*[\s\S]*?\*\//g, "") // MySQL runs what's in a version comment
     .replace(mysql ? /(--|#)[^\n]*/g : /--[^\n]*/g, "")
     .trim();
   return stripped === "";

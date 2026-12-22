@@ -311,7 +311,7 @@ async function sqlWizard(ctx: Ctx, path: string) {
   const cancel = el("button", { type: "button", textContent: "Cancel" });
   cancel.onclick = () => d.close();
   const goOn = check("Ignore errors and continue", false);
-  goOn.label.title = "The first 10 errors are listed at the end. A failed trigger, procedure or USE still stops the file.";
+  goOn.label.title = "The first 10 errors are listed at the end. A lost connection or a failed USE still stops the file.";
   d.append(
     el("p", { className: "hint", textContent: `Every statement runs on "${connName(ctx.conn)}", one after another, stopping at the first error.` }),
     pre, goOn.label, el("footer", {}, el("span", { className: "spacer" }), cancel, run),

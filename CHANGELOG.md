@@ -15,10 +15,15 @@ version in `src-tauri/tauri.conf.json`.
 - New: export tables and query results to Excel (`.xlsx`). Numbers are numbers in the sheet, except where Excel would
   change them: values with leading zeros or more than 15 digits, and text columns, stay text. Dates are text too.
 - New: a `.sql` import can go on after errors. Check "Ignore errors and continue"; the job lists the first 10 errors at
-  the end. It still stops when the connection is lost, or at a failed trigger, procedure, `USE` or `COPY … FROM stdin`,
-  because the statements after those could then do harm.
+  the end. It still stops when the connection is lost, or at a failed `USE` or `COPY … FROM stdin`, because the
+  statements after those could then do harm.
 - Changed: startup scripts find tools installed with Homebrew (`/opt/homebrew/bin`, `/usr/local/bin`) when the app
   starts from the Dock.
+- Fixed: a `.sql` import and Run All cut the body of a trigger, procedure or function at its semicolons. On SQL Server
+  the first part could become the whole procedure, and the rest of its body ran at once. Bodies now stay whole, on every
+  engine. MySQL's `DELIMITER` works, and so do SQL Server's `GO` and Oracle's `/` in imports. On SQL Server a procedure
+  lasts until the next `GO` or the end of the file, as in SSMS.
+- Fixed: importing a `.sql` file from mysqldump left out its `/*!… */` statements without a message, triggers included.
 - Fixed: on libSQL and Turso, a trigger with a `CASE … END;` in its body was cut there.
 - Fixed: the matched letters in Open Anything were spaced apart.
 
