@@ -11,6 +11,7 @@ version in `src-tauri/tauri.conf.json`.
   sign-in: a connect, a reconnect, a backup, an import or an export. Its output is never saved.
 - Changed: startup scripts find tools installed with Homebrew (`/opt/homebrew/bin`, `/usr/local/bin`) when the app
   starts from the Dock.
+- Fixed: the matched letters in Open Anything were spaced apart.
 
 ## 2.0.0
 
