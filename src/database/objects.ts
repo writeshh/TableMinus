@@ -2,7 +2,7 @@
 // editor (Ref: SequenceController), New view / materialized view / function / procedure, dropping an item, and Copy
 // Script As. Like the table operations in structure.ts, every change is shown as SQL first and runs through
 // `run_ddl`, so the preview is the confirmation and safe mode still applies.
-import { sqlKind } from "../editor/statements";
+import { homeSchema, sqlKind } from "../editor/statements";
 import { el } from "../dom";
 import { miniEditor } from "../editor/editor";
 import { modal as windowModal } from "./backup";
@@ -61,7 +61,7 @@ async function askName(what: string, schema: string | null) {
   const v = await ask(`New ${what}`, [{ key: "name", label: "Name", value: "" }], "Next…");
   const name = String(v?.name ?? "");
   if (!name) return null;
-  return kind() === "postgres" && !name.includes(".") ? `${schema ?? "public"}.${name}` : name;
+  return homeSchema(kind()) && !name.includes(".") ? `${schema ?? homeSchema(kind())}.${name}` : name;
 }
 
 /** A window with a SQL editor and Save…; `save` previews and runs the text, resolving true when it ran. */

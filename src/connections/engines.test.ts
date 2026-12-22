@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { TLS_DEFAULT, addressOf, dumps, engineId, hasProcesses, hostOf, managesUsers, networkUrl, sshTunnel, tlsSettings, type Saved } from "./engines.ts";
+import { TLS_DEFAULT, addressOf, dumps, engine, engineId, hasProcesses, hostOf, managesUsers, networkUrl, sshTunnel, tlsSettings, type Saved } from "./engines.ts";
 
 const blank = { host: "", port: "", user: "", database: "" };
 
@@ -109,4 +109,14 @@ test("engineId is the flavor when there is one, and the capability checks follow
     "mongodump and currentOp, no user management");
   assert.ok(!dumps({ ...base, kind: "cassandra" }) && !hasProcesses({ ...base, kind: "cassandra" }));
   assert.ok(!managesUsers({ ...base, kind: "duckdb" }) && !hasProcesses({ ...base, kind: "duckdb" }));
+});
+
+test("a Snowflake URL keeps the account, database, schema, warehouse and role", () => {
+  const a = { ...blank, host: "myorg-acct", user: "ann@x.com", database: "MY_DB/\"my schema\"" };
+  const url = networkUrl("snowflake", a, { warehouse: "wh", role: "" });
+  assert.equal(url, "snowflake://ann%40x.com@myorg-acct/MY_DB/%22my%20schema%22?warehouse=wh");
+  const d = engine("snowflake").defaults!;
+  assert.deepEqual(addressOf(url, d, "snowflake"), { ...a, warehouse: "wh", role: "" });
+  assert.equal(networkUrl("snowflake", { ...blank, host: "a" }), "snowflake://a");
+  assert.throws(() => networkUrl("snowflake", blank), /account identifier/);
 });

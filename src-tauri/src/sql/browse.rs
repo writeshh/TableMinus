@@ -157,13 +157,14 @@ impl Conn {
             Dialect::Mssql => format!("cast({c} as nvarchar(max))"),
             Dialect::Click => format!("toString({c})"),
             Dialect::Ora => format!("to_char({c})"),
+            Dialect::Snow => format!("to_varchar({c})"),
             // %t writes any type as text, arrays and structs included.
             Dialect::Bq => format!("format('%t', {c})"),
         }
     }
 
     fn like(&self) -> &'static str {
-        if matches!(self.dialect(), Dialect::Pg | Dialect::Red | Dialect::Duck | Dialect::Click) {
+        if matches!(self.dialect(), Dialect::Pg | Dialect::Red | Dialect::Duck | Dialect::Click | Dialect::Snow) {
             "ilike"
         } else {
             "like"
@@ -339,7 +340,13 @@ impl Conn {
             Dialect::Lite => "rowid",
             Dialect::Ora => "rowidtochar(rowid)",
             // DuckDB's rowid moves when rows are updated, so it can't name a row to edit later.
-            Dialect::My | Dialect::Red | Dialect::Duck | Dialect::Mssql | Dialect::Click | Dialect::Bq => return None,
+            Dialect::My
+            | Dialect::Red
+            | Dialect::Duck
+            | Dialect::Mssql
+            | Dialect::Click
+            | Dialect::Bq
+            | Dialect::Snow => return None,
         };
         self.fetch_with(&format!("select {expr} from {from} where 1 = 0"), &[]).await.ok().map(|_| expr)
     }

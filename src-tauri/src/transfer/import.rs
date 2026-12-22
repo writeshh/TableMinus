@@ -240,6 +240,10 @@ struct Insert {
 impl Insert {
     async fn new(conn: &mut Conn, imp: &Import, columns: &[&str]) -> Result<Insert> {
         let mysql = conn.dialect() == Dialect::My;
+        let snowflake = conn.dialect() == Dialect::Snow;
+        if snowflake && imp.conflict != Conflict::Stop {
+            return Err(Error::Invalid("Snowflake doesn't enforce keys, so no row is a duplicate; import with Stop"));
+        }
         if conn.dialect() == Dialect::Click && imp.conflict != Conflict::Stop {
             return Err(Error::Invalid("ClickHouse has no unique keys to skip or update on; import with Stop"));
         }
@@ -269,7 +273,18 @@ impl Insert {
                 ("insert", format!(" on conflict ({}) do {action}", target.join(", ")))
             }
         };
-        let head = format!("{verb} into {} ({}) values", conn.table_ident(&imp.table), quoted.join(", "));
+        // Snowflake takes no function in VALUES, and some types need one to read text, so the rows are selected from it.
+        let from = if snowflake {
+            let table = conn.columns(&imp.table).await?;
+            let value = |(i, name): (usize, &&str)| {
+                let data_type = table.iter().find(|c| c.name == **name).map_or("", |c| &c.data_type);
+                crate::sql::driver::snowflake::from_text(&format!("column{}", i + 1), data_type)
+            };
+            format!("select {} from ", columns.iter().enumerate().map(value).collect::<Vec<_>>().join(", "))
+        } else {
+            String::new()
+        };
+        let head = format!("{verb} into {} ({}) {from}values", conn.table_ident(&imp.table), quoted.join(", "));
         let width = columns.len();
         let rows = (conn.max_params() / width).clamp(1, BATCH_ROWS);
         let mut insert = Insert { head, tail, width, rows, full: String::new() };
@@ -342,8 +357,9 @@ pub async fn run(conn: &mut Conn, imp: &Import, job: &Job) -> Result<u64> {
         }
     }
     let insert = Insert::new(conn, imp, &columns).await?;
-    // ClickHouse has no transactions: rows already sent stay if a later batch fails.
-    let transactional = conn.dialect() != Dialect::Click;
+    // ClickHouse has no transactions, and the driver sends a Snowflake one as a single request, which a large file
+    // doesn't fit in: rows already sent stay if a later batch fails.
+    let transactional = !matches!(conn.dialect(), Dialect::Click | Dialect::Snow);
     if transactional {
         conn.query(if conn.dialect() == Dialect::My { "start transaction" } else { "begin transaction" }).await?;
     }
@@ -460,6 +476,8 @@ struct Blocks {
     /// How many `BEGIN`s and `CASE`s have no `END` yet.
     depth: usize,
     parens: usize,
+    /// A Snowflake DECLARE section, whose BEGIN is still to come.
+    declaring: bool,
 }
 
 /// Enough words to find what a CREATE makes, past `OR REPLACE` and `MySQL`'s `DEFINER`.
@@ -491,6 +509,13 @@ impl Blocks {
         if std::mem::take(&mut self.name) {
             self.last.clear();
             return;
+        }
+        if engine == Engine::Snowflake {
+            match word.as_str() {
+                "declare" if self.head.len() == 1 || self.last == "as" => self.declaring = true,
+                "begin" => self.declaring = false,
+                _ => {}
+            }
         }
         match (self.last.as_str(), word.as_str()) {
             ("begin", "tran" | "transaction" | "distributed" | "dialog" | "conversation") => {
@@ -524,6 +549,12 @@ impl Blocks {
                 (routine(engine, &self.head) && self.depth > 0)
                     || (first == "create" && self.head.iter().take(4).any(|w| w == "rule") && self.parens > 0)
             }
+            Engine::Snowflake => {
+                // A scripting block, unless it's `BEGIN [TRANSACTION | WORK | NAME …]`.
+                let block = matches!(first, "begin" | "declare")
+                    && self.head.get(1).is_some_and(|w| !matches!(w.as_str(), "transaction" | "work" | "name"));
+                (block || routine(engine, &self.head)) && (self.depth > 0 || self.declaring)
+            }
             _ => routine(engine, &self.head) && self.depth > 0,
         }
     }
@@ -549,13 +580,14 @@ const OTHERS: [&str; 13] = [
 /// Whether a statement starting with the words `head` makes something with a body of statements.
 fn routine(engine: Engine, head: &[String]) -> bool {
     let verbs: &[&str] = match engine {
-        Engine::Oracle | Engine::Postgres => &["create"],
+        Engine::Oracle | Engine::Postgres | Engine::Snowflake => &["create"],
         _ => &["create", "alter"],
     };
     let kinds: &[&str] = match engine {
         Engine::Oracle => &["procedure", "function", "package", "trigger", "type"],
         Engine::Mssql => &["proc", "procedure", "function", "trigger"],
         Engine::Postgres => &["procedure", "function"],
+        Engine::Snowflake => &["procedure", "function", "task"],
         _ => &["procedure", "function", "trigger", "event"],
     };
     head.first().is_some_and(|w| verbs.contains(&w.as_str()))
@@ -625,14 +657,17 @@ impl Splitter {
                     }
                     let before = self.code;
                     self.code = true;
-                    if rest.starts_with("--") || (self.mysql && c == '#') {
+                    let snowflake = self.engine == Engine::Snowflake;
+                    if rest.starts_with("--") || (self.mysql && c == '#') || (snowflake && rest.starts_with("//")) {
                         self.state = State::LineComment;
                         self.code = before;
                     } else if rest.starts_with("/*") {
                         self.state = State::BlockComment;
                         step = 2;
                         self.code = before || (self.mysql && rest.starts_with("/*!")); // MySQL runs what's in it
-                    } else if let Some(tag) = dollar_tag(rest).filter(|_| self.engine == Engine::Postgres) {
+                    } else if let Some(tag) =
+                        dollar_tag(rest).filter(|t| self.engine == Engine::Postgres || (snowflake && *t == "$$"))
+                    {
                         step = tag.len();
                         self.state = State::Dollar(tag.to_string());
                     } else if ['\'', '"', '`'].contains(&c) {
@@ -657,7 +692,8 @@ impl Splitter {
                     }
                 }
                 &State::Quote(q) => {
-                    if c == '\\' && self.mysql && q != '`' {
+                    let escapes = (self.mysql && q != '`') || (self.engine == Engine::Snowflake && q == '\'');
+                    if c == '\\' && escapes {
                         step += rest[1..].chars().next().map_or(0, char::len_utf8);
                     } else if c == q && rest[1..].starts_with(q) {
                         step = 2;
@@ -727,6 +763,17 @@ fn words(sql: &str, max: usize) -> Vec<String> {
         .collect()
 }
 
+/// The statements in `sql`, split as a `.sql` file is.
+pub(crate) fn split(engine: Engine, sql: &str) -> Result<Vec<String>> {
+    let mut splitter = Splitter::new(engine);
+    let mut out = vec![];
+    for line in sql.split_inclusive('\n') {
+        out.extend(splitter.feed(line)?);
+    }
+    out.extend(splitter.finish());
+    Ok(out)
+}
+
 /// Runs a `.sql` file statement by statement and returns how many succeeded. It stops at the first that fails; with
 /// `keep_going` it records the failure in `job` and goes on, unless the connection is gone or
 /// [`needed_by_the_next`] says it isn't safe.
@@ -772,7 +819,7 @@ pub async fn run_sql(conn: &mut Conn, engine: Engine, path: &Path, keep_going: b
 
 #[cfg(test)]
 mod tests {
-    use super::{Conflict, CsvFormat, FileFormat, Import, Splitter};
+    use super::{Conflict, CsvFormat, FileFormat, Import};
     use crate::connect::tls::Tls;
     use crate::sql::db::{Conn, Engine, Options};
     use crate::transfer::jobs::Job;
@@ -972,10 +1019,7 @@ mod tests {
     }
 
     fn split(engine: Engine, sql: &str) -> Vec<String> {
-        let mut s = Splitter::new(engine);
-        let mut out: Vec<String> = sql.split_inclusive('\n').flat_map(|l| s.feed(l).unwrap()).collect();
-        out.extend(s.finish());
-        out
+        super::split(engine, sql).unwrap()
     }
 
     #[test]

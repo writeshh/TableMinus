@@ -7,6 +7,7 @@ import { connName, el } from "../dom";
 import { copy as copyText } from "../shell/toast";
 import { modal } from "../database/backup";
 import { dropItem, editable, newMenu, openItem, scriptMenu } from "../database/objects";
+import { homeSchema } from "../editor/statements";
 import { readPref, writePref } from "../shell/prefs";
 import { setSetting, settings } from "../shell/settings";
 
@@ -130,10 +131,11 @@ export function renderTree(host: HTMLElement, query: string): number {
   if (!conn) return 0;
   const all = itemsOf(conn.name);
   const p = prefs();
-  const pg = conn.kind === "postgres";
+  const home = homeSchema(conn.kind); // Postgres and Snowflake
+  const pg = !!home;
   const schemas = pg ? all.filter((i) => i.kind === "schema").map((i) => i.name) : [];
-  renderSchemaPicker(schemas, p);
-  const schema = pg && p.schema !== null && schemas.length ? (p.schema ?? (schemas.includes("public") ? "public" : null)) : null;
+  renderSchemaPicker(schemas, home, p);
+  const schema = pg && p.schema !== null && schemas.length ? (p.schema ?? (schemas.includes(home) ? home : null)) : null;
   // In one schema, names show without it; opening still uses the full name.
   const label = (name: string) => (schema && name.startsWith(`${schema}.`) ? name.slice(schema.length + 1) : name);
   const inSchema = (name: string) => !schema || name.startsWith(`${schema}.`);
@@ -271,12 +273,12 @@ export function renderTree(host: HTMLElement, query: string): number {
   return count;
 }
 
-/** Postgres only: one schema at a time (or all). The choice is kept per connection. */
-function renderSchemaPicker(schemas: string[], p: Prefs) {
+/** Postgres and Snowflake: one schema at a time (or all). The choice is kept per connection. */
+function renderSchemaPicker(schemas: string[], home: string, p: Prefs) {
   const picker = document.getElementById("schema-picker") as HTMLSelectElement;
   picker.hidden = schemas.length === 0;
   if (picker.hidden) return;
-  const current = p.schema === null ? "" : (p.schema ?? (schemas.includes("public") ? "public" : ""));
+  const current = p.schema === null ? "" : (p.schema ?? (schemas.includes(home) ? home : ""));
   picker.replaceChildren(el("option", { value: "", textContent: "All schemas" }), ...schemas.map((s) => el("option", { value: s, textContent: s })));
   picker.value = schemas.includes(current) ? current : "";
   picker.onchange = () => savePrefs({ ...prefs(), schema: picker.value || null });

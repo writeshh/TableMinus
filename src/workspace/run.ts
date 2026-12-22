@@ -417,7 +417,7 @@ export function initRun(h: Host) {
     // stores it in its plan table, which DBMS_XPLAN prints.
     const explain = S.active.kind === "mssql" ? `SET SHOWPLAN_TEXT ON\nGO\n${sql}\nGO\nSET SHOWPLAN_TEXT OFF`
       : S.active.kind === "oracle" ? `EXPLAIN PLAN FOR ${sql.trim().replace(/;$/, "")};\nSELECT plan_table_output FROM TABLE(DBMS_XPLAN.DISPLAY())`
-      : (sqlKind(S.active.kind) === "sqlite" ? "explain query plan " : "explain ") + sql;
+      : (sqlKind(S.active.kind) === "sqlite" ? "explain query plan " : S.active.kind === "snowflake" ? "explain using text " : "explain ") + sql;
     const filled = await withParams([explain]);
     if (filled) execute(filled);
   };

@@ -78,6 +78,7 @@ impl Conn {
         let sql = match self.dialect() {
             Dialect::Bq => return self.bq_items().await,
             Dialect::Red => return self.red_items(system).await,
+            Dialect::Snow => return self.snow_items().await,
             Dialect::Pg => {
                 let user = pg_user_schemas(system);
                 let not_extension = "not exists (select 1 from pg_depend d where d.objid = {oid} and d.deptype = 'e')";
@@ -203,6 +204,7 @@ impl Conn {
     pub async fn overview(&mut self, table: &str) -> Result<Overview> {
         match self.dialect() {
             Dialect::Red => Ok(self.red_overview(table).await),
+            Dialect::Snow => self.snow_overview(table).await,
             Dialect::Pg => {
                 let (schema, name) = table.split_once('.').unwrap_or(("public", table));
                 let r = self

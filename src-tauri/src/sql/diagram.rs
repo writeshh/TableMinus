@@ -215,6 +215,7 @@ impl Conn {
         let rows = match self.dialect() {
             Dialect::Pg => self.fetch_with(PG, &[schema]).await?,
             Dialect::Red => self.red_diagram(schema).await?,
+            Dialect::Snow => self.snow_diagram(schema).await?,
             Dialect::My => self.fetch_with(MY, &[]).await?,
             Dialect::Lite => self.fetch_with(LITE, &[]).await?,
             Dialect::Duck => self.fetch_with(DUCK, &[]).await?,

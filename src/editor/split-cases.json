@@ -145,5 +145,39 @@
    "alter package p compile",
    "begin\n  null;\nend;"
   ]
+ },
+ {
+  "name": "a Snowflake block, after a transaction",
+  "engine": "snowflake",
+  "sql": "begin;\ndelete from a;\ncommit;\nbegin transaction;\ncommit;\nbegin\n  let x := 1;\n  if (x > 0) then\n    return case when x = 1 then 'a;' else 'b' end;\n  end if;\nend;\nselect 1;",
+  "statements": [
+   "begin",
+   "delete from a",
+   "commit",
+   "begin transaction",
+   "commit",
+   "begin\n  let x := 1;\n  if (x > 0) then\n    return case when x = 1 then 'a;' else 'b' end;\n  end if;\nend",
+   "select 1"
+  ]
+ },
+ {
+  "name": "a Snowflake block with a DECLARE",
+  "engine": "snowflake",
+  "sql": "declare\n  n int default 0;\n  c cursor for select 1;\nbegin\n  for r in c do n := n + 1; end for;\n  return n;\nend;\nselect 2;",
+  "statements": [
+   "declare\n  n int default 0;\n  c cursor for select 1;\nbegin\n  for r in c do n := n + 1; end for;\n  return n;\nend",
+   "select 2"
+  ]
+ },
+ {
+  "name": "Snowflake routines, bare and in dollar quotes",
+  "engine": "snowflake",
+  "sql": "create or replace procedure p() returns int language sql as\ndeclare\n  a int;\nbegin\n  a := 1;\n  return a;\nend;\ncreate function f() returns int as $$ select 1; $$;\nselect $1, '\\';' from values (1); // done; here\nselect \"a\\\" from t;",
+  "statements": [
+   "create or replace procedure p() returns int language sql as\ndeclare\n  a int;\nbegin\n  a := 1;\n  return a;\nend",
+   "create function f() returns int as $$ select 1; $$",
+   "select $1, '\\';' from values (1)",
+   "// done; here\nselect \"a\\\" from t"
+  ]
  }
 ]

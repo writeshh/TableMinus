@@ -98,6 +98,7 @@ pub fn routine_sql(d: Dialect, kind: ItemKind, name: &str, definition: &str, cre
     match d {
         Dialect::Pg | Dialect::Red => Ok(vec![def]),
         Dialect::Bq => Ok(vec![or_replace(&def)]),
+        Dialect::Snow => Ok(vec![if create { def } else { or_replace(&def) }]),
         Dialect::Mssql => Ok(vec![or_alter(&def)]),
         Dialect::My if create => Ok(vec![def]),
         Dialect::My => Ok(vec![format!("DROP {what} IF EXISTS {}", d.ident(name)), def]),
@@ -145,6 +146,12 @@ pub fn routine_template(d: Dialect, kind: ItemKind, name: &str) -> Result<String
         }
         (Dialect::Red, ItemKind::Procedure) => {
             format!("CREATE PROCEDURE {t}()\nAS $$\nBEGIN\n  NULL;\nEND;\n$$ LANGUAGE plpgsql")
+        }
+        (Dialect::Snow, ItemKind::Function) => {
+            format!("CREATE FUNCTION {t}(x NUMBER)\nRETURNS NUMBER\nAS\n$$\n  x + 1\n$$")
+        }
+        (Dialect::Snow, ItemKind::Procedure) => {
+            format!("CREATE PROCEDURE {t}()\nRETURNS VARCHAR\nLANGUAGE SQL\nAS\n$$\nBEGIN\n  RETURN 'done';\nEND\n$$")
         }
         (Dialect::My, ItemKind::Function) => format!("CREATE FUNCTION {t}()\nRETURNS int\nDETERMINISTIC\nRETURN 1"),
         (Dialect::My | Dialect::Bq, ItemKind::Procedure) => format!("CREATE PROCEDURE {t}()\nBEGIN\n  SELECT 1;\nEND"),
@@ -324,6 +331,7 @@ impl Conn {
                 vec![vec![query]]
             }
             Dialect::Red => return self.red_view_body(view).await,
+            Dialect::Snow => vec![vec![Some(self.snow_ddl(view).await?)]],
             Dialect::Pg => {
                 let (schema, name) = split(view);
                 self.fetch_with(
@@ -377,7 +385,10 @@ impl Conn {
         };
         let text = body.into_iter().next().and_then(|mut r| r.pop().flatten()).ok_or(Error::Invalid("no such view"))?;
         // SQLite, DuckDB, SQL Server and Oracle keep the whole CREATE VIEW statement.
-        let text = if matches!(self.dialect(), Dialect::Lite | Dialect::Duck | Dialect::Mssql | Dialect::Ora) {
+        let text = if matches!(
+            self.dialect(),
+            Dialect::Lite | Dialect::Duck | Dialect::Mssql | Dialect::Ora | Dialect::Snow
+        ) {
             sqlite_view_body(&text).ok_or(Error::Invalid("can't find the SELECT in this view's definition"))?
         } else {
             &text
@@ -395,6 +406,7 @@ impl Conn {
         let what = routine_word(kind)?;
         let rows = match self.dialect() {
             Dialect::Red => self.red_definitions(kind, name).await?.into_iter().map(|def| vec![Some(def)]).collect(),
+            Dialect::Snow => self.snow_definitions(what, name).await?.into_iter().map(|def| vec![Some(def)]).collect(),
             Dialect::Pg => {
                 let (schema, proc) = split(name);
                 let prokind = if kind == ItemKind::Procedure { "p" } else { "f" };
@@ -529,6 +541,10 @@ impl Conn {
                     Dialect::Red => {
                         let signatures = self.red_signatures(kind, name).await?;
                         signatures.into_iter().map(|args| format!("DROP {what} {t}({args}){cascade}")).collect()
+                    }
+                    Dialect::Snow => {
+                        let signatures = self.snow_signatures(what, name).await?;
+                        signatures.into_iter().map(|args| format!("DROP {what} {t}({args})")).collect()
                     }
                     // Each overload by its argument types, which the server writes out.
                     Dialect::Pg => {

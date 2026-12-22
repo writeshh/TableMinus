@@ -100,7 +100,7 @@ fn instance_port_in(answer: &[u8]) -> Option<u16> {
     fields.get(at + 1)?.parse().ok()
 }
 
-fn percent_decode(s: &str) -> String {
+pub(super) fn percent_decode(s: &str) -> String {
     url::form_urlencoded::parse(format!("v={}", s.replace('+', "%2B")).as_bytes())
         .next()
         .map_or_default(|(_, v)| v.into_owned())

@@ -7,6 +7,7 @@
 import { invoke } from "../ipc";
 import { open as openFileDialog, save as saveFileDialog } from "@tauri-apps/plugin-dialog";
 import { connName, el } from "../dom";
+import { homeSchema } from "../editor/statements";
 import { modal } from "./backup";
 import {
   HEAD, MAX_COLUMNS, MAX_NOTE, ROW, TABLE_COLOURS, boxSize, columnY, fromFile, layout, roundedPath, route, toFile,
@@ -84,7 +85,7 @@ export async function openDiagram(schema: string | null, focus?: string) {
   const conn = ctx.conn();
   if (!conn) return;
   const key = conn.name;
-  const pg = conn.kind === "postgres";
+  const pg = !!homeSchema(conn.kind);
   const label = (name: string) => (pg ? name.slice(name.indexOf(".") + 1) : name);
 
   let st: State = states.get(stateKey(key, schema)) ?? { schema, pos: new Map(), looks: new Map(), view: { zoom: 1, x: 40, y: 40 } };

@@ -231,7 +231,7 @@ function formToSaved(): Saved {
   } else {
     const v = (k: string) => field(k).value.trim();
     url = networkUrl(editingFlavor ?? editingKind, { host: v("host"), port: v("port"), user: v("user"), database: v("database") }, {
-      srv: field("mongo_srv").checked, query: field("mongo_query").value,
+      srv: field("mongo_srv").checked, query: field("mongo_query").value, warehouse: v("warehouse"), role: v("role"),
     });
   }
   const name = val("name");

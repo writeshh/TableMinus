@@ -2,16 +2,21 @@
 // outside strings, quoted names, comments and Postgres dollar quotes; and finding the one table a plain SELECT
 // reads. Pure, so it's tested on its own (statements.test.ts).
 
-export type Dialect = "postgres" | "mysql" | "mariadb" | "sqlite" | "duckdb" | "mssql" | "clickhouse" | "oracle" | "bigquery";
+export type Dialect = "postgres" | "mysql" | "mariadb" | "sqlite" | "duckdb" | "mssql" | "clickhouse" | "oracle" | "bigquery" | "snowflake";
 export type Statement = { from: number; to: number; text: string };
 
 /** The engine whose SQL a connection kind speaks: libSQL and Cloudflare D1 are SQLite over HTTP. */
 export const sqlKind = (kind: string) => (kind === "libsql" || kind === "d1" ? "sqlite" : kind);
 
+/** The schema a table is in when none is named, for the engines whose tables are listed as `schema.table`; "" for the
+ *  rest. */
+export const homeSchema = (kind: string | undefined) => (kind === "postgres" ? "public" : kind === "snowflake" ? "PUBLIC" : "");
+
 /** The stretches of `sql` that are code: everything except strings, quoted names, comments and dollar quotes. */
 export function codeRanges(sql: string, dialect: Dialect): [number, number][] {
   // # comments, backslash escapes
   const mysql = dialect === "mysql" || dialect === "mariadb" || dialect === "clickhouse" || dialect === "bigquery";
+  const snowflake = dialect === "snowflake"; // `//` comments; a backslash escapes in strings, not in names
   const ranges: [number, number][] = [];
   let start = 0;
   let i = 0;
@@ -23,9 +28,10 @@ export function codeRanges(sql: string, dialect: Dialect): [number, number][] {
     const c = sql[i];
     const next = sql[i + 1];
     if (c === "-" && next === "-") skip(lineEnd(sql, i));
-    else if (c === "#" && mysql) skip(lineEnd(sql, i));
+    else if ((c === "#" && mysql) || (snowflake && c === "/" && next === "/")) skip(lineEnd(sql, i));
     else if (c === "/" && next === "*") skip(blockEnd(sql, i));
-    else if (c === "'" || c === '"' || c === "`") skip(quoteEnd(sql, i, c, mysql && c !== "`"));
+    else if (c === "'" || c === '"' || c === "`") skip(quoteEnd(sql, i, c, (mysql && c !== "`") || (snowflake && c === "'")));
+    else if (snowflake && sql.startsWith("$$", i)) skip(dollarEnd(sql, i, "$$"));
     else if (c === "$" && dialect === "postgres" && dollarTag(sql, i)) skip(dollarEnd(sql, i, dollarTag(sql, i)!));
     else i++;
   }
@@ -47,7 +53,7 @@ export function splitStatements(sql: string, dialect: Dialect): Statement[] {
     const raw = sql.slice(start, end);
     const lead = raw.length - raw.trimStart().length;
     const text = raw.trim();
-    if (text && !isOnlyComments(text, mysql)) out.push({ from: start + lead, to: start + lead + text.length, text });
+    if (text && !isOnlyComments(text, mysql, dialect === "snowflake")) out.push({ from: start + lead, to: start + lead + text.length, text });
     start = next;
     blocks = new Blocks(dialect);
   };
@@ -82,6 +88,8 @@ class Blocks {
   /** How many BEGINs and CASEs have no END yet. */
   private depth = 0;
   private parens = 0;
+  /** A Snowflake DECLARE section, whose BEGIN is still to come. */
+  private declaring = false;
   private dialect: Dialect;
   constructor(dialect: Dialect) {
     this.dialect = dialect;
@@ -95,6 +103,10 @@ class Blocks {
     if (this.head.length < 20) this.head.push(w);
     if (before === "." || before === "@") return void (this.last = ""); // a name
     const postgres = this.dialect === "postgres";
+    if (this.dialect === "snowflake") {
+      if (w === "declare" && (this.head.length === 1 || this.last === "as")) this.declaring = true;
+      if (w === "begin") this.declaring = false;
+    }
     if (this.last === "end" && ["if", "while", "loop", "repeat", "for", "conversation"].includes(w)) this.depth++; // END IF closes an IF, which wasn't counted
     else if (this.last === "begin" && ["tran", "transaction", "distributed", "dialog", "conversation"].includes(w)) this.depth = Math.max(0, this.depth - 1);
     else if (postgres ? this.last === "begin" && w === "atomic" : w === "begin") this.depth++;
@@ -110,6 +122,11 @@ class Blocks {
     if (this.dialect === "oracle") return routine || ((first === "begin" || first === "declare") && second !== "transaction");
     if (this.dialect === "mssql") return routine || (["if", "while", "begin"].includes(first) && this.depth > 0);
     if (this.dialect === "postgres" && first === "create" && this.head.slice(0, 4).includes("rule")) return this.parens > 0;
+    if (this.dialect === "snowflake") {
+      // A scripting block, unless it's BEGIN [TRANSACTION | WORK | NAME …].
+      const block = (first === "begin" || first === "declare") && !!second && !["transaction", "work", "name"].includes(second);
+      return (block || routine) && (this.depth > 0 || this.declaring);
+    }
     return routine && this.depth > 0;
   }
 }
@@ -118,11 +135,12 @@ const OTHER_KINDS = ["table", "view", "index", "database", "schema", "sequence",
 
 /** Whether a statement starting with the words `head` makes something with a body of statements. */
 function isRoutine(head: string[], dialect: Dialect): boolean {
-  if (head[0] !== "create" && (head[0] !== "alter" || dialect === "oracle" || dialect === "postgres")) return false;
+  if (head[0] !== "create" && (head[0] !== "alter" || ["oracle", "postgres", "snowflake"].includes(dialect))) return false;
   const kinds =
     dialect === "oracle" ? ["procedure", "function", "package", "trigger", "type"]
     : dialect === "mssql" ? ["proc", "procedure", "function", "trigger"]
     : dialect === "postgres" ? ["procedure", "function"]
+    : dialect === "snowflake" ? ["procedure", "function", "task"]
     : ["procedure", "function", "trigger", "event"];
   const kind = head.slice(1).find((w) => kinds.includes(w) || OTHER_KINDS.includes(w));
   return !!kind && kinds.includes(kind);
@@ -213,10 +231,10 @@ function dollarEnd(sql: string, i: number, tag: string) {
   return n < 0 ? sql.length : n + tag.length;
 }
 
-function isOnlyComments(text: string, mysql: boolean) {
+function isOnlyComments(text: string, mysql: boolean, snowflake: boolean) {
   const stripped = text
     .replace(mysql ? /\/\*(?!!)[\s\S]*?\*\//g : /\/\*[\s\S]*?\*\//g, "") // MySQL runs what's in a version comment
-    .replace(mysql ? /(--|#)[^\n]*/g : /--[^\n]*/g, "")
+    .replace(mysql ? /(--|#)[^\n]*/g : snowflake ? /(--|\/\/)[^\n]*/g : /--[^\n]*/g, "")
     .trim();
   return stripped === "";
 }
@@ -232,7 +250,7 @@ export function sourceTable(sql: string, tables: string[]): string | null {
   const lower = name.toLowerCase();
   return (
     tables.find((t) => t === name) ??
-    tables.find((t) => t === `public.${name}`) ??
+    tables.find((t) => t === `public.${name}` || t === `PUBLIC.${name.toUpperCase()}`) ??
     tables.find((t) => t.toLowerCase() === lower || t.toLowerCase().endsWith(`.${lower}`)) ??
     null
   );

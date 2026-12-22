@@ -4,7 +4,7 @@
 // confirmation, also for safe mode.
 
 /// <reference types="vite/client" />
-import { sqlKind } from "../editor/statements";
+import { homeSchema, sqlKind } from "../editor/statements";
 import { connName, el } from "../dom";
 import { windowDialog } from "../shell/dialogs";
 import { copy } from "../shell/toast";
@@ -84,14 +84,16 @@ const TYPES: Record<string, string[]> = {
     "CLOB", "BLOB", "RAW(16)", "DATE", "TIMESTAMP", "TIMESTAMP WITH TIME ZONE", "BINARY_DOUBLE", "BOOLEAN", "JSON"],
   bigquery: ["INT64", "STRING", "FLOAT64", "NUMERIC", "BIGNUMERIC", "BOOL", "DATE", "DATETIME", "TIMESTAMP", "TIME", "BYTES", "JSON",
     "GEOGRAPHY", "ARRAY<STRING>", "STRUCT<a STRING>"],
+  snowflake: ["NUMBER(38,0)", "NUMBER(10,2)", "FLOAT", "VARCHAR", "VARCHAR(255)", "BOOLEAN", "DATE", "TIMESTAMP_NTZ", "TIMESTAMP_LTZ",
+    "TIMESTAMP_TZ", "TIME", "VARIANT", "OBJECT", "ARRAY", "BINARY", "GEOGRAPHY"],
   duckdb: ["INTEGER", "BIGINT", "SMALLINT", "VARCHAR", "BOOLEAN", "DECIMAL(18,3)", "DOUBLE", "REAL", "DATE", "TIMESTAMP",
     "TIMESTAMPTZ", "TIME", "INTERVAL", "UUID", "JSON", "BLOB"],
 };
 const kind = () => (host.conn()?.kind === "mariadb" ? "mysql" : sqlKind(host.conn()?.kind ?? "postgres"));
 /** Index methods to choose from when adding one (`ddl::IndexMethod`); SQLite has none. */
-const METHODS: Record<string, string[]> = { postgres: ["btree", "hash", "gist", "gin", "brin", "spgist"], mysql: ["btree", "hash"], sqlite: [], duckdb: [], mssql: [], clickhouse: [], oracle: [], bigquery: [] };
+const METHODS: Record<string, string[]> = { postgres: ["btree", "hash", "gist", "gin", "brin", "spgist"], mysql: ["btree", "hash"], sqlite: [], duckdb: [], mssql: [], clickhouse: [], oracle: [], bigquery: [], snowflake: [] };
 const blank = (s: string | null | undefined) => (s ?? "").trim() || null;
-const shortName = (table: string) => (kind() === "postgres" ? table.split(".").slice(1).join(".") || table : table);
+const shortName = (table: string) => (homeSchema(kind()) ? table.split(".").slice(1).join(".") || table : table);
 
 // ---------- Staged changes ----------
 
@@ -107,7 +109,7 @@ const sameColumn = (a: ColumnInfo, b: ColumnInfo) => JSON.stringify(columnDef(a)
  *  anyway (its old order, added columns after) moves after its new neighbour, or first. A new table is created in
  *  the drafted order, so it needs none. */
 function columnMoves(d: Draft): Record<string, unknown>[] {
-  if (d.create || kind() === "postgres" || !d.base) return [];
+  if (d.create || homeSchema(kind()) || !d.base) return [];
   const now = d.columns.filter((c) => !c.dropped);
   const was = (c: ColumnDraft) => d.base!.columns.findIndex((x) => x.name === c.orig!.name);
   const baseline = [...now.filter((c) => c.orig).sort((a, b) => was(a) - was(b)), ...now.filter((c) => !c.orig)];
@@ -270,7 +272,7 @@ export async function showStructure(out: HTMLElement, tabId: number, table: stri
         columns: [{ ...newColumn(), name: "id", primary: true, nullable: false }], indexes: [], fks: [], checks: [], triggers: [],
       };
       if (!["sqlite", "duckdb", "clickhouse", "bigquery"].includes(kind())) d.columns[0].auto_increment = true; // these have none
-      d.columns[0].data_type = { postgres: "bigint", mysql: "bigint", sqlite: "INTEGER", duckdb: "BIGINT", mssql: "bigint", clickhouse: "UInt64", oracle: "NUMBER(19)", bigquery: "INT64" }[kind()]!;
+      d.columns[0].data_type = { postgres: "bigint", mysql: "bigint", sqlite: "INTEGER", duckdb: "BIGINT", mssql: "bigint", clickhouse: "UInt64", oracle: "NUMBER(19)", bigquery: "INT64", snowflake: "NUMBER(38,0)" }[kind()]!;
       drafts.set(tabId, d);
       host.pendingChanged(); // the footer was drawn before this draft existed
     } else {
@@ -317,7 +319,7 @@ function draw(out: HTMLElement, tabId: number, d: Draft) {
   // Columns
   const types = el("datalist", { id: `types-${tabId}` }, ...TYPES[kind()].map((t) => el("option", { value: t })));
   // A new table takes the drafted order; MySQL and SQLite can also move an existing table's columns.
-  const movable = d.create || !["postgres", "duckdb", "mssql", "clickhouse", "oracle", "bigquery"].includes(kind()); // MySQL moves them; SQLite rebuilds the table
+  const movable = d.create || !["postgres", "snowflake", "duckdb", "mssql", "clickhouse", "oracle", "bigquery"].includes(kind()); // MySQL moves them; SQLite rebuilds the table
   const moveButtons = (c: ColumnDraft) => {
     const shown = d.columns.filter((x) => !x.dropped);
     const i = shown.indexOf(c);
@@ -415,7 +417,7 @@ function draw(out: HTMLElement, tabId: number, d: Draft) {
   const addCheck = addButton("Check", () => (d.checks.push({ name: `${d.name.trim()}_check${d.checks.length + 1}`, definition: "", added: true }), redraw()));
   view.append(section("Checks", ["Name", "Definition", ""], checkRows, addCheck));
 
-  if (!["duckdb", "clickhouse", "bigquery"].includes(kind())) view.append(triggerSection(d, redraw, touched)); // they have no triggers
+  if (!["duckdb", "clickhouse", "bigquery", "snowflake"].includes(kind())) view.append(triggerSection(d, redraw, touched)); // they have no triggers
 
   out.replaceChildren(view);
 }
@@ -423,7 +425,7 @@ function draw(out: HTMLElement, tabId: number, d: Draft) {
 /** Postgres triggers call a function; MySQL and SQLite run statements (SQLite's go inside BEGIN … END). */
 const TRIGGER_BODY: Record<string, string> = {
   postgres: "Function to call, e.g. audit()", mysql: "Statement, e.g. SET NEW.updated_at = NOW()", sqlite: "Statements, e.g. UPDATE …;",
-  duckdb: "", mssql: "Statements; the changed rows are in inserted and deleted", clickhouse: "", bigquery: "", oracle: "PL/SQL, e.g. :new.updated_at := SYSDATE;",
+  duckdb: "", mssql: "Statements; the changed rows are in inserted and deleted", clickhouse: "", bigquery: "", snowflake: "", oracle: "PL/SQL, e.g. :new.updated_at := SYSDATE;",
 };
 
 /** Triggers: an existing one can be dropped, or edited (dropped, and added again as changed); added ones are forms. */
@@ -543,7 +545,7 @@ export async function saveStructure(tabId: number, out: HTMLElement) {
     return;
   }
   const renamed = !d.create && d.name.trim() !== shortName(d.table);
-  const now = renamed ? (kind() === "postgres" && d.table.includes(".") ? `${d.table.split(".")[0]}.${d.name.trim()}` : d.name.trim()) : d.table;
+  const now = renamed ? (homeSchema(kind()) && d.table.includes(".") ? `${d.table.split(".")[0]}.${d.name.trim()}` : d.name.trim()) : d.table;
   drafts.delete(tabId);
   await host.refreshTables();
   host.retarget(tabId, now);
@@ -706,11 +708,11 @@ async function newTable(schema?: string) {
   const v = await ask("New table", [{ key: "name", label: "Name", value: "" }], "Create…");
   if (!v?.name) return;
   const name = String(v.name);
-  host.openStructure(kind() === "postgres" && !name.includes(".") ? `${schema ?? "public"}.${name}` : name, true);
+  host.openStructure(homeSchema(kind()) && !name.includes(".") ? `${schema ?? homeSchema(kind())}.${name}` : name, true);
 }
 
 function schemaItems(schema?: string): MenuItem[] {
-  if (kind() !== "postgres") return [];
+  if (!homeSchema(kind())) return [];
   const items: MenuItem[] = ["-", ["New schema…", async () => {
     const v = await ask("New schema", [{ key: "name", label: "Name", value: "" }], "Create…");
     if (v?.name) runOp(`Create schema ${v.name}`, { op: "create_schema", name: v.name }, "Create", false);
@@ -732,7 +734,7 @@ function schemaItems(schema?: string): MenuItem[] {
 /** The right-click menu for a table (or view) in the sidebar. */
 export function tableMenu(table: string): MenuItem[] {
   const k = kind();
-  const schema = k === "postgres" ? table.split(".")[0] : undefined;
+  const schema = homeSchema(k) ? table.split(".")[0] : undefined;
   const fkField: Field[] = k === "mysql" ? [{ key: "ignore_fk", label: "Ignore foreign key checks", value: false }] : [];
   return [
     ["Open structure", () => host.openStructure(table, false)],
@@ -747,18 +749,18 @@ export function tableMenu(table: string): MenuItem[] {
       const v = await ask(`Clone ${table}`, [{ key: "to", label: "Name of the copy", value: `${shortName(table)}_copy` }, { key: "data", label: "Copy the rows too", value: true }], "Clone…");
       if (v?.to) runOp(`Clone ${table}`, { op: "clone", table, to: v.to, data: v.data }, "Clone", false);
     }],
-    ...(k === "duckdb" || k === "clickhouse" || k === "bigquery" ? [] : [["Reset auto-increment", () => runOp(`Reset auto-increment of ${table}`, { op: "reset_auto_increment", table }, "Reset", false)] as MenuItem]),
+    ...(["duckdb", "clickhouse", "bigquery", "snowflake"].includes(k) ? [] : [["Reset auto-increment", () => runOp(`Reset auto-increment of ${table}`, { op: "reset_auto_increment", table }, "Reset", false)] as MenuItem]),
     "-",
     ["Truncate…", async () => {
       const fields: Field[] = k === "postgres"
         ? [{ key: "restart_identity", label: "Restart identity (auto-increment)", value: false }, { key: "cascade", label: "Cascade to tables that reference it", value: false }]
-        : k === "sqlite" ? [{ key: "restart_identity", label: "Reset auto-increment", value: false }] : k === "duckdb" || k === "clickhouse" || k === "bigquery" ? []
+        : k === "sqlite" ? [{ key: "restart_identity", label: "Reset auto-increment", value: false }] : ["duckdb", "clickhouse", "bigquery", "snowflake"].includes(k) ? []
         : k === "oracle" ? [{ key: "cascade", label: "Cascade to tables whose keys say ON DELETE CASCADE", value: false }] : fkField;
       const v = fields.length ? await ask(`Truncate ${table}`, fields, "Truncate…") : {};
       if (v) runOp(`Truncate ${table}`, { op: "truncate", table, cascade: !!v.cascade, restart_identity: !!v.restart_identity, ignore_fk: !!v.ignore_fk }, "Delete all rows", true);
     }],
     ["Drop…", async () => {
-      const fields: Field[] = k === "postgres" ? [{ key: "cascade", label: "Cascade: also drop what depends on it", value: false }]
+      const fields: Field[] = k === "postgres" || k === "snowflake" ? [{ key: "cascade", label: "Cascade: also drop what depends on it", value: false }]
         : k === "oracle" ? [{ key: "cascade", label: "Cascade constraints: also drop the foreign keys that reference it", value: false }] : fkField;
       const v = fields.length ? await ask(`Drop ${table}`, fields, "Drop…") : {};
       if (v) runOp(`Drop ${table}`, { op: "drop", table, cascade: !!v.cascade, ignore_fk: !!v.ignore_fk }, "Drop", true, () => host.forgetTable(table));

@@ -73,7 +73,7 @@ import {
 } from "./grid/gridview";
 import { findLocal, homeNote, initHome, refresh, saved, showRecent, toolsMenu } from "./connections/home";
 import { dumps, hasProcesses, managesUsers, syncs } from "./connections/engines";
-import { sqlKind } from "./editor/statements";
+import { homeSchema, sqlKind } from "./editor/statements";
 import { initHistory } from "./workspace/history";
 import { openJump } from "./workspace/jump";
 import { initDbPicker, openDbPicker } from "./connections/dbpicker";
@@ -636,7 +636,7 @@ $("side-items").oncontextmenu = (e) =>
   S.active && contextMenu(e, [...sidebarMenu(), "-", ...newItemsMenu(), "-", ["Show diagram", () => showDiagram()], "-", ...treeMenu()]);
 /** The ER diagram of the sidebar's schema, or of `table`'s schema centred on it. */
 function showDiagram(table?: string) {
-  const pg = S.active?.kind === "postgres";
+  const pg = !!homeSchema(S.active?.kind);
   openDiagram(pg ? (table?.includes(".") ? table.split(".")[0] : shownSchema()) : null, table);
 }
 initDiagram({ call, conn: hostConn, openTable: (t) => openTable(t), menu: contextMenu });
@@ -671,7 +671,7 @@ initPlugins({
 initAssistant({
   conn: hostConn,
   server: () => S.info?.server ?? "",
-  schema: () => (S.active?.kind === "postgres" ? shownSchema() : null),
+  schema: () => (homeSchema(S.active?.kind) ? shownSchema() : null),
   call,
   insert(sql) {
     if (current()?.kind === "sql") editor.insert(sql);
@@ -730,7 +730,7 @@ initStructure({
 });
 // The database's own functions complete in the editor once the sidebar has loaded them.
 editor.setFunctionSource(() =>
-  loadedItems(sessionKey()).filter((i) => i.kind === "function" || i.kind === "procedure").map((i) => i.name.replace(/^public\./, "")));
+  loadedItems(sessionKey()).filter((i) => i.kind === "function" || i.kind === "procedure").map((i) => i.name.replace(/^public\./i, "")));
 
 // ---------- Import and export (importexport.ts) ----------
 

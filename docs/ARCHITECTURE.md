@@ -74,6 +74,7 @@ flowchart TB
   Driver --> D1[d1.rs]
   Driver --> ORA[oracle.rs]
   Driver --> BQ[bigquery.rs]
+  Driver --> SF[snowflake.rs]
 ```
 
 - A driver only runs SQL and returns **every cell as text** (`Option<String>`). Everything above it (catalog queries, browse SQL with filters and paging, DDL generation, staged-row saves, export, import, diagram, users, processes) is written once in `sql/db.rs`, `sql/browse.rs`, `sql/ddl.rs`, `sql/rows.rs`, `sql/structure.rs`, `sql/catalog.rs`, `sql/objects.rs`… and matches on `Dialect` where SQL differs.

@@ -595,6 +595,7 @@ async fn connection_info(open: State<'_, Open>, name: String) -> Result<Connecti
                 Engine::Cassandra => "scylla (CQL native protocol)",
                 Engine::Oracle => "oracle (ODPI-C over Oracle Instant Client)",
                 Engine::Bigquery => "BigQuery REST API (jobs.query)",
+                Engine::Snowflake => "Snowflake SQL REST API",
             },
             cipher: live.conn.tls_cipher().await?,
             ssh: live.saved.ssh.as_ref().map(|s| s.host.clone()),

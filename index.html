@@ -78,6 +78,8 @@
           </div>
           <label id="pw-command" hidden>Command <textarea name="opt_password_command" rows="2" spellcheck="false" placeholder="Shell command that prints the password, e.g. aws rds generate-db-auth-token …"></textarea></label>
           <label data-f="database"><span>Database</span> <input name="database" placeholder="database name" /></label>
+          <label data-engines="snowflake">Warehouse <input name="warehouse" spellcheck="false" placeholder="Optional, the user's own when empty" /></label>
+          <label data-engines="snowflake">Role <input name="role" spellcheck="false" placeholder="Optional, the user's own when empty" /></label>
           <label data-f="ssl"><span>SSL mode</span> <select name="ssl"></select></label>
           <div class="tls-files">
             <label>SSL CA <span class="pick"><input name="ssl_ca" placeholder="Optional CA certificate (.pem)" /><button type="button" data-pick="ssl_ca">Choose…</button></span></label>

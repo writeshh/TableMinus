@@ -26,8 +26,9 @@ export type Saved = {
   needs_credentials?: boolean;
 };
 export type Address = { host: string; port: string; user: string; database: string };
-/** What only some engines' forms have: MongoDB's SRV switch and its connection string options. */
-export type Extra = { srv?: boolean; query?: string };
+/** What only some engines' forms have: MongoDB's SRV switch and its connection string options, and Snowflake's
+ *  warehouse and role. */
+export type Extra = { srv?: boolean; query?: string; warehouse?: string; role?: string };
 export type Engine = {
   /** The picker entry: the kind, or the flavor for a Postgres-compatible server. */
   id: string;
@@ -70,6 +71,8 @@ export const ENGINES: Engine[] = [
     defaults: { host: "127.0.0.1", port: "1521", user: "system", database: "FREEPDB1" } },
   { id: "bigquery", kind: "bigquery", label: "BigQuery", mono: "Bq", color: "var(--blue)",
     defaults: { host: "bigquery.googleapis.com", port: "", user: "", database: "" } },
+  { id: "snowflake", kind: "snowflake", label: "Snowflake", mono: "Sf", color: "var(--blue)",
+    defaults: { host: "", port: "", user: "", database: "" } },
   { id: "libsql", kind: "libsql", label: "libSQL / Turso", mono: "Ls", color: "var(--ok)",
     defaults: { host: "127.0.0.1", port: "", user: "", database: "" } },
   { id: "d1", kind: "d1", label: "Cloudflare D1", mono: "D1", color: "var(--orange)",
@@ -94,15 +97,16 @@ export const isFile = (kind: string) => kind === "sqlite" || kind === "duckdb";
 // CockroachDB and Redshift have no pg_dump or pg_restore, and their roles take other attributes than Postgres's.
 // Postgres's pg_dump leaves out how Greenplum distributes a table; Greenplum's own tools keep it.
 // SQL Server and ClickHouse back up with their own statements.
+// Snowflake keeps its own history, and has no dump tool.
 // libSQL and D1 have their own (turso db shell .dump, wrangler d1 export).
 export const dumps = (c: Saved) =>
-  !c.flavor && !["duckdb", "mssql", "clickhouse", "oracle", "bigquery", "libsql", "d1", "dynamodb", "elasticsearch", "cassandra"].includes(c.kind);
+  !c.flavor && !["duckdb", "mssql", "clickhouse", "oracle", "bigquery", "snowflake", "libsql", "d1", "dynamodb", "elasticsearch", "cassandra"].includes(c.kind);
 /** Engines whose databases can be synced to another server: the same tools, on servers that aren't files. */
 export const syncs = (c: Saved) => dumps(c) && ["postgres", "mysql", "mariadb"].includes(c.kind);
 export const managesUsers = (c: Saved) =>
-  !isFile(c.kind) && c.flavor !== "cockroach" && c.flavor !== "redshift" && !["mssql", "clickhouse", "oracle", "bigquery", "libsql", "d1", "mongodb", "dynamodb", "elasticsearch", "cassandra"].includes(c.kind);
+  !isFile(c.kind) && c.flavor !== "cockroach" && c.flavor !== "redshift" && !["mssql", "clickhouse", "oracle", "bigquery", "snowflake", "libsql", "d1", "mongodb", "dynamodb", "elasticsearch", "cassandra"].includes(c.kind);
 /** Engines with sessions to list and stop. */
-export const hasProcesses = (c: Saved) => !isFile(c.kind) && !["libsql", "d1", "dynamodb", "elasticsearch", "cassandra"].includes(c.kind);
+export const hasProcesses = (c: Saved) => !isFile(c.kind) && !["snowflake", "libsql", "d1", "dynamodb", "elasticsearch", "cassandra"].includes(c.kind);
 
 /** How the connection form differs for engines whose fields mean something else (`data-f` names the field), by kind or
  *  flavor. */
@@ -126,6 +130,14 @@ export const FORM_SHAPES: Record<string, { hide: string[]; label?: Record<string
   mssql: {
     hide: [],
     placeholder: { host: "127.0.0.1, or host\\SQLEXPRESS for a named instance", port: "1433; blank finds a named instance's port" },
+  },
+  snowflake: {
+    hide: ["port"],
+    label: { host: "Account", password: "Token or private key" },
+    placeholder: {
+      host: "myorg-myaccount", user: "Needed with a private key", database: "Optional: MY_DB, or MY_DB/MY_SCHEMA",
+      password: "Paste an access token, or an RSA private key (PEM)",
+    },
   },
   bigquery: {
     hide: ["user"],
@@ -212,6 +224,12 @@ export function networkUrl(id: string, a: Address, extra: Extra = {}) {
     if (!db) throw "Enter the Google Cloud project ID.";
     return `bigquery://${host}${port ? ":" + port : ""}/${encodeURIComponent(db)}`; // its first dataset is current
   }
+  if (kind === "snowflake") {
+    if (!host) throw "Enter the account identifier, such as myorg-myaccount.";
+    const query = (["warehouse", "role"] as const).filter((k) => extra[k]).map((k) => `${k}=${encodeURIComponent(extra[k]!)}`).join("&");
+    const path = db.split("/").map((p) => "/" + encodeURIComponent(p)).join("");
+    return `snowflake://${userPart}${host}${port ? ":" + port : ""}${db ? path : ""}${query ? "?" + query : ""}`;
+  }
   if (kind === "libsql") {
     if (!host) throw "Enter the server's host, such as my-db-org.turso.io.";
     return `libsql://${host}${port ? ":" + port : ""}`; // no port: 443 with SSL, 8080 without
@@ -241,6 +259,7 @@ export function addressOf(url: string, d: Address, kind = ""): Address & Extra {
     port: pick("port", u.port),
     user: pick("user", decodeURIComponent(kind === "d1" ? u.hostname : u.username)),
     database: pick("database", kind === "dynamodb" ? u.searchParams.get("region") ?? "" : decodeURIComponent(u.pathname.slice(1))),
+    ...(kind === "snowflake" ? { warehouse: u.searchParams.get("warehouse") ?? "", role: u.searchParams.get("role") ?? "" } : {}),
   };
 }
 

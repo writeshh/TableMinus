@@ -6,15 +6,15 @@ import { acceptCompletion, autocompletion, completionKeymap, type CompletionCont
 import { HighlightStyle, indentUnit, syntaxHighlighting } from "@codemirror/language";
 import { MSSQL, MariaSQL, MySQL, PLSQL, PostgreSQL, SQLite, StandardSQL, sql } from "@codemirror/lang-sql";
 import { highlightCode, tags as t } from "@lezer/highlight";
-import { sqlKind, statementAt, splitStatements, type Dialect, type Statement } from "./statements";
-import { bigquery, clickhouse, formatDialect, mariadb, mysql, plsql, postgresql, sqlite, transactsql } from "sql-formatter";
+import { homeSchema, sqlKind, statementAt, splitStatements, type Dialect, type Statement } from "./statements";
+import { bigquery, clickhouse, formatDialect, mariadb, mysql, plsql, postgresql, snowflake, sqlite, transactsql } from "sql-formatter";
 import { byLine, transformText, type Transform } from "./transforms";
 
 // DuckDB's SQL follows PostgreSQL's, so it borrows its highlighting and formatting.
-const FORMAT_DIALECTS = { postgres: postgresql, mysql, mariadb, sqlite, duckdb: postgresql, mssql: transactsql, clickhouse, oracle: plsql, bigquery } as const;
+const FORMAT_DIALECTS = { postgres: postgresql, mysql, mariadb, sqlite, duckdb: postgresql, mssql: transactsql, clickhouse, oracle: plsql, bigquery, snowflake } as const;
 export type FormatStyle = "standard" | "tabularLeft" | "tabularRight";
 
-const DIALECTS = { postgres: PostgreSQL, mysql: MySQL, mariadb: MariaSQL, sqlite: SQLite, duckdb: PostgreSQL, mssql: MSSQL, clickhouse: StandardSQL, oracle: PLSQL, bigquery: StandardSQL } as const;
+const DIALECTS = { postgres: PostgreSQL, mysql: MySQL, mariadb: MariaSQL, sqlite: SQLite, duckdb: PostgreSQL, mssql: MSSQL, clickhouse: StandardSQL, oracle: PLSQL, bigquery: StandardSQL, snowflake: StandardSQL } as const;
 
 // Colours are CSS variables (see styles.css) so they follow the app's light/dark theme.
 const highlight = HighlightStyle.define([
@@ -237,14 +237,15 @@ export function createEditor(
 
   const setLanguage = () => {
     const sqlDialect = DIALECTS[dialect as keyof typeof DIALECTS] ?? StandardSQL;
-    if (dialect === "postgres") {
+    const home = homeSchema(dialect);
+    if (home) {
       // Nested by schema, so "public." completes tables and "people." completes columns.
       const nested: Record<string, Record<string, string[]>> = {};
       for (const [table, cols] of schema) {
-        const [ns, name] = table.includes(".") ? table.split(/\.(.*)/s) : ["public", table];
+        const [ns, name] = table.includes(".") ? table.split(/\.(.*)/s) : [home, table];
         (nested[ns] ??= {})[name] = cols;
       }
-      lang = sql({ dialect: sqlDialect, schema: nested, defaultSchema: "public", upperCaseKeywords: upperKeywords });
+      lang = sql({ dialect: sqlDialect, schema: nested, defaultSchema: home, upperCaseKeywords: upperKeywords });
     } else {
       lang = sql({ dialect: sqlDialect, schema: Object.fromEntries(schema), upperCaseKeywords: upperKeywords });
     }

@@ -12,6 +12,7 @@ pub mod mssql;
 pub mod mysql;
 pub mod oracle;
 pub mod postgres;
+pub mod snowflake;
 pub mod sqlite;
 
 use crate::error::{Error, Result};

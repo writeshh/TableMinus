@@ -2,7 +2,7 @@
 // Pure functions, so they're tested on their own (copy.test.ts).
 
 export type Cells = { columns: string[]; rows: (string | null)[][] };
-export type Dialect = "postgres" | "mysql" | "mariadb" | "sqlite" | "duckdb" | "mssql" | "clickhouse" | "oracle" | "bigquery";
+export type Dialect = "postgres" | "mysql" | "mariadb" | "sqlite" | "duckdb" | "mssql" | "clickhouse" | "oracle" | "bigquery" | "snowflake";
 
 /** Plain text: one cell as it is; several as tab-separated lines, quoting any value that holds a tab, newline or quote. */
 export function plain(c: Cells): string {
@@ -31,7 +31,7 @@ function ident(name: string, d: Dialect): string {
   return d === "mysql" || d === "mariadb" ? `\`${name.replaceAll("`", "``")}\`` : `"${name.replaceAll('"', '""')}"`;
 }
 
-/** A string literal. MySQL also treats backslash as an escape character by default, so it's doubled there. */
+/** A string literal. MySQL and Snowflake also treat backslash as an escape character by default, so it's doubled there. */
 export function literal(v: string | null, d: Dialect): string {
   if (v === null) return "NULL";
   const s = v.replaceAll("'", "''");
@@ -39,12 +39,12 @@ export function literal(v: string | null, d: Dialect): string {
   if (d === "clickhouse") return `'${v.replaceAll("\\", "\\\\").replaceAll("'", "\\'")}'`;
   // A quoted string may not hold a line break either.
   if (d === "bigquery") return `'${v.replaceAll("\\", "\\\\").replaceAll("'", "\\'").replaceAll("\n", "\\n").replaceAll("\r", "\\r")}'`;
-  return `'${d === "mysql" || d === "mariadb" ? s.replaceAll("\\", "\\\\") : s}'`;
+  return `'${d === "mysql" || d === "mariadb" || d === "snowflake" ? s.replaceAll("\\", "\\\\") : s}'`;
 }
 
 /** One INSERT per row. `table` is `schema.table` for Postgres. Values are quoted strings; the server casts them. */
 export function inserts(c: Cells, table: string, d: Dialect): string {
-  const target = (d === "postgres" || d === "mssql" ? table.split(".") : [table]).map((p) => ident(p, d)).join(".");
+  const target = (d === "postgres" || d === "mssql" || d === "snowflake" ? table.split(".") : [table]).map((p) => ident(p, d)).join(".");
   const cols = c.columns.map((n) => ident(n, d)).join(", ");
   return c.rows.map((r) => `INSERT INTO ${target} (${cols}) VALUES (${r.map((v) => literal(v, d)).join(", ")});`).join("\n");
 }

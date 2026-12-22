@@ -11,5 +11,6 @@ pub(crate) mod objects;
 pub(crate) mod processes;
 pub(crate) mod redshift;
 pub(crate) mod rows;
+pub(crate) mod snowflake;
 pub(crate) mod structure;
 pub(crate) mod users;

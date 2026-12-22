@@ -12,6 +12,7 @@ use crate::sql::driver::mssql::SqlServer;
 use crate::sql::driver::mysql::Mysql;
 use crate::sql::driver::oracle::Oracle;
 use crate::sql::driver::postgres::{Postgres, compatible_version};
+use crate::sql::driver::snowflake::Snowflake;
 use crate::sql::driver::sqlite::Sqlite;
 use crate::sql::driver::{Driver, Results};
 use secrecy::SecretString;
@@ -48,6 +49,7 @@ pub enum Engine {
     Cassandra,
     Oracle,
     Bigquery,
+    Snowflake,
 }
 
 /// Per-connection options beyond host, user and TLS. Engine-specific ones are ignored by other engines.
@@ -172,6 +174,7 @@ pub enum Dialect {
     Click,
     Ora,
     Bq,
+    Snow,
 }
 
 impl Dialect {
@@ -193,7 +196,7 @@ impl Dialect {
     /// `dbo` schemas are left off).
     pub fn table_ident(self, table: &str) -> String {
         match (self, table.split_once('.')) {
-            (Dialect::Pg | Dialect::Red | Dialect::Duck | Dialect::Mssql, Some((schema, name))) => {
+            (Dialect::Pg | Dialect::Red | Dialect::Duck | Dialect::Mssql | Dialect::Snow, Some((schema, name))) => {
                 format!("{}.{}", self.ident(schema), self.ident(name))
             }
             _ => self.ident(table),
@@ -209,7 +212,7 @@ impl Dialect {
         match self {
             Dialect::Pg => format!("E'{}'", quoted.replace('\\', "\\\\")),
             // Redshift comes from Postgres 8.0, whose plain strings read backslash escapes (QUOTE_LITERAL doubles them).
-            Dialect::My | Dialect::Red => format!("'{}'", quoted.replace('\\', "\\\\")),
+            Dialect::My | Dialect::Red | Dialect::Snow => format!("'{}'", quoted.replace('\\', "\\\\")),
             Dialect::Lite | Dialect::Duck | Dialect::Ora => format!("'{quoted}'"),
             // N'…' keeps characters outside the database's code page; a backslash is only a backslash.
             Dialect::Mssql => format!("N'{quoted}'"),
@@ -226,7 +229,7 @@ impl Dialect {
     /// The placeholder for the `n`th (1-based) bound parameter.
     pub fn param(self, n: usize) -> String {
         match self {
-            Dialect::My => "?".into(),
+            Dialect::My | Dialect::Snow => "?".into(),
             Dialect::Mssql => format!("@P{n}"),
             Dialect::Click => format!("{{p{n}:String}}"),
             Dialect::Ora => format!(":{n}"),
@@ -282,6 +285,7 @@ impl Conn {
                 Engine::Oracle => Box::new(Oracle::open(url, password, tls, options, tunnel_port).await?),
                 Engine::D1 => Box::new(D1::open(url, password, tls).await?),
                 Engine::Bigquery => Box::new(BigQuery::open(url, password, tls, tunnel_port).await?),
+                Engine::Snowflake => Box::new(Snowflake::open(url, password, tls, tunnel_port).await?),
                 // Boxed: tiberius's connect future is big.
                 Engine::Mssql => Box::new(Box::pin(SqlServer::open(url, password, tls, options, tunnel_port)).await?),
                 Engine::Redis => return Err(Error::Invalid("Redis isn't SQL; it opens through redis_connect")),
@@ -344,6 +348,7 @@ impl Conn {
             Dialect::Ora => self
                 .scalar("select case when sys_context('USERENV', 'NETWORK_PROTOCOL') = 'tcps' then 'TLS' end from dual")
                 .await?,
+            Dialect::Snow => Some("HTTPS".into()),
             Dialect::Lite | Dialect::Duck | Dialect::Click | Dialect::Bq => None,
         };
         Ok(cipher.filter(|c| !c.is_empty()))
@@ -433,6 +438,7 @@ impl Conn {
             Dialect::Click => {
                 "select table, name from system.columns where database = currentDatabase() order by table, position"
             }
+            Dialect::Snow => return self.snow_schema().await,
             // The default dataset's; INFORMATION_SCHEMA without a dataset reads it (the emulator has none while the
             // dataset is empty).
             Dialect::Bq => {
@@ -504,6 +510,7 @@ impl Conn {
                  or username = sys_context('USERENV', 'CURRENT_SCHEMA') order by 1"
             }
             Dialect::Bq => return self.driver.databases().await,
+            Dialect::Snow => return self.snow_databases().await,
             Dialect::Lite | Dialect::Duck => return Ok(vec![]),
         };
         Ok(self.query(sql).await?.rows.into_iter().filter_map(|mut row| row.swap_remove(0)).collect())
@@ -517,7 +524,7 @@ impl Conn {
             Dialect::Mssql => self.scalar("select db_name()").await,
             Dialect::Click => self.scalar("select currentDatabase()").await,
             Dialect::Ora => self.scalar("select sys_context('USERENV', 'CURRENT_SCHEMA') from dual").await,
-            Dialect::Bq => Ok(self.driver.database()),
+            Dialect::Bq | Dialect::Snow => Ok(self.driver.database()),
             Dialect::Lite | Dialect::Duck => Ok(None),
         }
     }
@@ -538,6 +545,7 @@ impl Conn {
             Dialect::Duck => ("DuckDB", "select version()"),
             Dialect::Mssql => ("SQL Server", "select cast(serverproperty('ProductVersion') as nvarchar(50))"),
             Dialect::Click => ("ClickHouse", "select version()"),
+            Dialect::Snow => ("Snowflake", "select current_version()"),
             Dialect::Ora => ("Oracle", "select version_full from product_component_version where rownum = 1"),
         };
         let v = self.scalar(sql).await?.unwrap_or_default();
@@ -553,7 +561,7 @@ impl Conn {
     pub async fn use_database(&mut self, db: &str) -> Result<()> {
         match self.dialect() {
             Dialect::Click | Dialect::Ora | Dialect::Bq => self.driver.use_database(db).await,
-            Dialect::My | Dialect::Mssql => {
+            Dialect::My | Dialect::Mssql | Dialect::Snow => {
                 let sql = format!("use {}", self.ident(db));
                 self.query(&sql).await.map(|_| ())
             }
@@ -593,6 +601,7 @@ impl Conn {
     pub async fn columns(&mut self, table: &str) -> Result<Vec<Column>> {
         let (sql, params) = match self.dialect() {
             Dialect::Red => return self.red_columns(table).await,
+            Dialect::Snow => return self.snow_columns(table).await,
             Dialect::Bq => return Ok(crate::sql::driver::bigquery::columns(&self.describe(table).await?)),
             Dialect::Pg => {
                 let (schema, name) = table.split_once('.').unwrap_or(("public", table));
@@ -704,6 +713,7 @@ impl Conn {
     pub async fn tables(&mut self, system: bool) -> Result<Vec<String>> {
         let sql = match self.dialect() {
             Dialect::Red => return self.red_tables(system).await,
+            Dialect::Snow => return self.snow_tables().await,
             Dialect::Pg if system => {
                 "select table_schema || '.' || table_name from information_schema.tables order by 1"
             }

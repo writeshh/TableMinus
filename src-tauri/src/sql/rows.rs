@@ -174,8 +174,12 @@ fn push_value<'a>(
             parts.push(Part::Param(value));
             parts.push(Part::Sql(after.into()));
         }
-        (Dialect::Red, Param::Text(Some(_)), Some(t)) => {
-            let converted = crate::sql::redshift::from_text("\u{0}", t);
+        (Dialect::Red | Dialect::Snow, Param::Text(Some(_)), Some(t)) => {
+            let converted = if d == Dialect::Red {
+                crate::sql::redshift::from_text("\u{0}", t)
+            } else {
+                crate::sql::driver::snowflake::from_text("\u{0}", t)
+            };
             let (before, after) = converted.split_once('\u{0}').unwrap_or_default();
             parts.push(Part::Sql(before.to_string()));
             parts.push(Part::Param(value));
@@ -199,7 +203,7 @@ fn find<'a>(d: Dialect, t: &Target<'a>, types: &HashMap<String, String>, parts: 
     let Target { key, id, original } = *t;
     if key.is_empty() && id.is_none() && !original.is_empty() {
         // Postgres rows have an identity, except on Greenplum and in views.
-        if matches!(d, Dialect::Pg | Dialect::Red | Dialect::Duck | Dialect::Mssql | Dialect::Click) {
+        if matches!(d, Dialect::Pg | Dialect::Red | Dialect::Duck | Dialect::Mssql | Dialect::Click | Dialect::Snow) {
             return Err(Error::Invalid("this engine has no stable row identity; add a primary key to edit this table"));
         }
         if d != Dialect::My {
@@ -237,7 +241,13 @@ fn find<'a>(d: Dialect, t: &Target<'a>, types: &HashMap<String, String>, parts: 
         let column = match d {
             Dialect::Pg => "ctid",
             Dialect::Lite | Dialect::Ora => "rowid",
-            Dialect::My | Dialect::Red | Dialect::Duck | Dialect::Mssql | Dialect::Click | Dialect::Bq => {
+            Dialect::My
+            | Dialect::Red
+            | Dialect::Duck
+            | Dialect::Mssql
+            | Dialect::Click
+            | Dialect::Bq
+            | Dialect::Snow => {
                 return Err(Error::Invalid("this engine has no row identity"));
             }
         };
@@ -291,23 +301,56 @@ fn plan<'a>(
     }
     for values in &changes.inserts {
         let parts = if values.is_empty() {
-            let rest = if d == Dialect::My { "() values ()" } else { "default values" };
+            let rest = match d {
+                Dialect::My => "() values ()".to_string(),
+                // Snowflake wants a column named; any one will do.
+                Dialect::Snow => {
+                    let column = types.keys().min().ok_or(Error::Invalid("the table has no columns"))?;
+                    format!("({}) values (default)", d.ident(column))
+                }
+                _ => "default values".to_string(),
+            };
             vec![Part::Sql(format!("insert into {t} {rest}"))]
         } else {
             let columns: Vec<String> = values.iter().map(|(c, _)| d.ident(c)).collect();
-            let mut parts = vec![Part::Sql(format!("insert into {t} ({}) values (", columns.join(", ")))];
+            // Snowflake takes no function in VALUES, and some types need one to read text.
+            let (open, close) = if d == Dialect::Snow { ("select ", "") } else { ("values (", ")") };
+            let mut parts = vec![Part::Sql(format!("insert into {t} ({}) {open}", columns.join(", ")))];
             for (i, (column, value)) in values.iter().enumerate() {
                 if i > 0 {
                     parts.push(Part::Sql(", ".into()));
                 }
                 push_value(d, &mut parts, types, column, value.into())?;
             }
-            parts.push(Part::Sql(")".into()));
+            parts.push(Part::Sql(close.into()));
             parts
         };
         plan.push(Statement { parts, one_row: false, original: &[] });
     }
     Ok(plan)
+}
+
+/// On Snowflake, a query of the most rows any one edit's key matches: keys aren't enforced there, and a transaction's
+/// row counts come only after its commit. None elsewhere, or with no row to change.
+fn most_matches<'a>(
+    d: Dialect,
+    table: &str,
+    changes: &'a Changes,
+    types: &HashMap<String, String>,
+) -> Result<Option<Statement<'a>>> {
+    let updated = changes.updates.iter().map(|u| (&u.key, &u.id, &u.original));
+    let rows: Vec<_> = changes.deletes.iter().map(|r| (&r.key, &r.id, &r.original)).chain(updated).collect();
+    if d != Dialect::Snow || rows.is_empty() {
+        return Ok(None);
+    }
+    let mut parts = vec![Part::Sql("select max(n) from (".into())];
+    for (i, (key, id, original)) in rows.into_iter().enumerate() {
+        let union = if i == 0 { "" } else { " union all " };
+        parts.push(Part::Sql(format!("{union}select count(*) as n from {}", d.table_ident(table))));
+        find(d, &Target { key, id: id.as_deref(), original }, types, &mut parts)?;
+    }
+    parts.push(Part::Sql(")".into()));
+    Ok(Some(Statement { parts, one_row: false, original: &[] }))
 }
 
 /// A string literal for showing: plain quotes unless the value has a backslash, where engines differ.
@@ -358,6 +401,7 @@ impl Statement<'_> {
                     // ponytail: Oracle's hextoraw holds 2,000 bytes in SQL; a bigger file needs a LOB write.
                     let decode = match d {
                         Dialect::Pg => format!("decode({mark}, 'hex')"),
+                        Dialect::Snow => format!("to_binary({mark}, 'HEX')"),
                         Dialect::Ora => format!("to_blob(hextoraw({mark}))"),
                         Dialect::Bq | Dialect::Red => format!("from_hex({mark})"),
                         _ => format!("unhex({mark})"),
@@ -454,6 +498,14 @@ impl Conn {
         let plan = plan(d, table, changes, &types)?;
         let files = read_files(&plan).await?; // before the transaction: a bad file fails before anything runs
         let statements = plan.iter().map(|s| s.bind(d, &files)).collect::<Result<Vec<_>>>()?;
+        if let Some(count) = most_matches(d, table, changes, &types)? {
+            let (sql, params) = count.bind(d, &files)?;
+            let params: Vec<Option<&str>> = params.iter().map(Option::as_deref).collect();
+            let most = self.fetch_with(&sql, &params).await?.pop().and_then(|mut r| r.pop().flatten());
+            if most.and_then(|n| n.parse::<u64>().ok()).unwrap_or_default() > 1 {
+                return Err(Error::SeveralRows);
+            }
+        }
         self.query(if d == Dialect::My { "start transaction" } else { "begin transaction" }).await?;
         let mut total = 0;
         for (n, ((sql, params), s)) in (1..).zip(statements.iter().zip(&plan)) {
@@ -489,7 +541,7 @@ impl Conn {
     /// The table's column types when some row is matched on its values, or on BigQuery (which converts every
     /// value to its column's type); nothing is asked otherwise.
     async fn match_types(&mut self, table: &str, changes: &Changes) -> Result<HashMap<String, String>> {
-        if !changes.matches_values() && !matches!(self.dialect(), Dialect::Bq | Dialect::Red) {
+        if !changes.matches_values() && !matches!(self.dialect(), Dialect::Bq | Dialect::Red | Dialect::Snow) {
             return Ok(HashMap::new());
         }
         Ok(self.columns(table).await?.into_iter().map(|c| (c.name, c.data_type)).collect())
@@ -515,6 +567,7 @@ impl Conn {
             Dialect::Ora => format!("select rawtohex(dbms_lob.substr({c}, 2000, 1)), dbms_lob.getlength({c})"),
             Dialect::Lite => format!("select hex(substr({c}, 1, {HEX_PREVIEW})), length(cast({c} as blob))"),
             Dialect::Bq => format!("select to_hex(substr({c}, 1, {HEX_PREVIEW})), length({c})"),
+            Dialect::Snow => format!("select hex_encode(substr({c}, 1, {HEX_PREVIEW})), octet_length({c})"),
         };
         let mut parts = vec![Part::Sql(format!("{select} from {}", d.table_ident(table)))];
         // BigQuery converts the key's values to their columns' types.
@@ -567,14 +620,15 @@ impl Conn {
                     }
                 }
             }
-            // Redshift has no enums.
+            // The rest have no enums.
             Dialect::Red
             | Dialect::Lite
             | Dialect::Duck
             | Dialect::Mssql
             | Dialect::Click
             | Dialect::Ora
-            | Dialect::Bq => {}
+            | Dialect::Bq
+            | Dialect::Snow => {}
         }
         Ok(out)
     }
@@ -627,7 +681,7 @@ pub async fn enum_values(open: State<'_, Open>, name: String, table: String) -> 
 
 #[cfg(test)]
 mod tests {
-    use super::{Changes, Row, Update, Value, mysql_enum};
+    use super::{Changes, Row, Update, Value, most_matches, mysql_enum, plan};
     use crate::connect::tls::Tls;
     use crate::sql::db::{Conn, Dialect, Engine, Options};
 
@@ -658,6 +712,39 @@ mod tests {
 
     const PEOPLE: &str = "create table t(id integer primary key, v text not null default 'dflt'); \
                           insert into t values (1, 'a'), (2, 'b')";
+
+    #[test]
+    fn snowflake_edits_should_convert_values_and_count_what_their_keys_match() {
+        let types = [("ID", "NUMBER(38,0)"), ("V", "VARIANT")].map(|(n, t)| (n.to_string(), t.to_string())).into();
+        let key = |id: &str| vec![("ID".to_string(), id.to_string())];
+        let changes = Changes {
+            deletes: vec![Row { key: key("2"), id: None, original: vec![] }],
+            updates: vec![Update {
+                key: key("1"),
+                id: None,
+                original: vec![],
+                set: vec![("V".into(), text(Some("[1]")))],
+            }],
+            inserts: vec![vec![("ID".into(), text(Some("3"))), ("V".into(), text(None))], vec![]],
+            log_originals: false,
+        };
+        let d = Dialect::Snow;
+        let sql: Vec<String> = plan(d, "S.T", &changes, &types).unwrap().iter().map(|s| s.show(d)).collect();
+        assert_eq!(
+            sql[1..],
+            [
+                r#"update "S"."T" set "V" = parse_json('[1]') where "ID" = '1'"#,
+                r#"insert into "S"."T" ("ID", "V") select '3', NULL"#,
+                r#"insert into "S"."T" ("ID") values (default)"#,
+            ]
+        );
+        let count = most_matches(d, "S.T", &changes, &types).unwrap().unwrap().show(d);
+        assert_eq!(
+            count,
+            r#"select max(n) from (select count(*) as n from "S"."T" where "ID" = '2' union all select count(*) as n from "S"."T" where "ID" = '1')"#
+        );
+        assert!(most_matches(Dialect::Pg, "s.t", &changes, &types).unwrap().is_none());
+    }
 
     #[test]
     fn save_rows_should_delete_update_and_insert_in_one_go() {

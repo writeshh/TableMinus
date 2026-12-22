@@ -6,7 +6,7 @@ use sqlparser::ast::{
 };
 use sqlparser::dialect::{
     BigQueryDialect, ClickHouseDialect, Dialect, DuckDbDialect, MsSqlDialect, MySqlDialect, OracleDialect,
-    PostgreSqlDialect, SQLiteDialect,
+    PostgreSqlDialect, SQLiteDialect, SnowflakeDialect,
 };
 use sqlparser::parser::Parser;
 use std::ops::ControlFlow;
@@ -91,6 +91,7 @@ fn parse(engine: Engine, sql: &str) -> Option<Vec<Statement>> {
         Engine::Clickhouse => &ClickHouseDialect {},
         Engine::Oracle => &OracleDialect {},
         Engine::Bigquery => &BigQueryDialect {},
+        Engine::Snowflake => &SnowflakeDialect {},
         Engine::Redis | Engine::Mongodb | Engine::Dynamodb | Engine::Elasticsearch | Engine::Cassandra => return None,
     };
     Parser::parse_sql(dialect, sql).ok()
@@ -153,7 +154,9 @@ fn side_effect(name: &ObjectName) -> bool {
     name.0
         .last()
         .and_then(ObjectNamePart::as_ident)
-        .is_some_and(|i| SIDE_EFFECTS.contains(&i.value.to_lowercase().as_str()))
+        .map(|i| i.value.to_lowercase())
+        // Snowflake's `system$…` functions cancel queries and end sessions; the harmless ones ask too.
+        .is_some_and(|name| SIDE_EFFECTS.contains(&name.as_str()) || name.starts_with("system$"))
 }
 
 fn stop_if(write: bool) -> ControlFlow<()> {
@@ -189,7 +192,7 @@ impl Visitor for Writes {
 #[cfg(test)]
 mod tests {
     use super::{EveryRow, every_row, is_read_only};
-    use crate::sql::db::Engine::{Mssql, Mysql, Postgres, Redis, Sqlite};
+    use crate::sql::db::Engine::{Mssql, Mysql, Postgres, Redis, Snowflake, Sqlite};
 
     #[test]
     fn every_row_should_find_updates_and_deletes_without_where() {
@@ -263,6 +266,20 @@ mod tests {
         assert!(!is_read_only(Mysql, "select get_lock('job', 10)"));
         assert!(!is_read_only(Mysql, "select release_all_locks()"));
         assert!(is_read_only(Postgres, "select currval('s'), lower(name) from t"), "reading a sequence is fine");
+    }
+
+    #[test]
+    fn snowflake_reads_should_pass_and_its_system_functions_ask() {
+        assert!(is_read_only(Snowflake, "select v:name::varchar, $1 from \"DB\".PUBLIC.T // note\nlimit 5"));
+        for sql in [
+            "select system$cancel_all_queries(1)",
+            "copy into @stage from t",
+            "create table t clone u",
+            "call p()",
+            "select 'a\\'; delete from t; --'; delete from t",
+        ] {
+            assert!(!is_read_only(Snowflake, sql), "{sql}");
+        }
     }
 
     #[test]

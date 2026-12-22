@@ -20,6 +20,10 @@ version in `src-tauri/tauri.conf.json`.
   another. A review shows which tables are created, replaced or deleted before anything runs, and the target can be
   backed up first. On PostgreSQL a sync that fails or is cancelled leaves the target as it was. It needs the server's
   client tools (`pg_dump` and `psql`, or `mysqldump` and `mysql`).
+- New: Snowflake connections. Sign in with a programmatic access token, an OAuth token, or a private key pasted into the
+  form; Snowflake's API for apps takes no password, SSO or Okta sign-in. The sidebar, grid editing, structure, diagram,
+  import and export work. Tables without a primary key are read-only, and backup, users and processes are off. It was
+  not tried on a real account yet.
 - New: Amazon Redshift and Greenplum connections, with their own entries in the engine list. Redshift links
   (`redshift://`) open the form. On Redshift, tables without a primary key are read-only, and backup, restore and user
   management are off. On Greenplum, backup and restore are off. Neither was tried on a real server yet.
