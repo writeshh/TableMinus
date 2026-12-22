@@ -60,6 +60,9 @@ pub struct Options {
     /// Shell script run before connecting (and before any SSH tunnel), e.g. to bring up a VPN. It must finish
     /// within the connect timeout; a non-zero exit stops the connect.
     pub startup_script: String,
+    /// Shell command that prints the password, for `PasswordMode::Command`, e.g. to get a short-lived cloud token. It
+    /// runs for each new sign-in, before the startup script.
+    pub password_command: String,
     /// Postgres 17+: start TLS straight away instead of asking the server first (`sslnegotiation=direct`).
     pub direct_tls: bool,
     /// Postgres: never use SCRAM channel binding, for poolers and proxies that break it.
@@ -84,25 +87,53 @@ impl Options {
     }
 }
 
-/// Runs the connection's startup script with `/bin/sh -c` (`cmd /C` on Windows). The script is the user's own shell
-/// code, so a shell is exactly what it needs; nothing from elsewhere is interpolated into it. Imported connections
-/// only bring one along when the user saw it and chose to keep it (`launcher::Scripts`).
-pub async fn run_startup_script(script: &str) -> Result<()> {
+/// Runs the user's own shell code with `/bin/sh -c` (`cmd /C` on Windows) and returns what it printed; the error says
+/// how it failed. A shell is exactly what it needs, and nothing from elsewhere is interpolated into it. Imported
+/// connections only bring such code along when the user saw it and chose to keep it (`launcher::Scripts`).
+async fn run_shell(code: &str) -> std::result::Result<Vec<u8>, String> {
     let (shell, flag) = if cfg!(windows) { ("cmd", "/C") } else { ("/bin/sh", "-c") };
-    let run = tokio::process::Command::new(shell).arg(flag).arg(script).kill_on_drop(true).output();
+    let run = tokio::process::Command::new(shell)
+        .arg(flag)
+        .arg(code)
+        .env("PATH", crate::assistant::acp::agent_path())
+        .stdin(std::process::Stdio::null()) // nobody could answer a prompt
+        .kill_on_drop(true)
+        .output();
     let out = tokio::time::timeout(CONNECT_TIMEOUT, run)
         .await
-        .map_err(|_| Error::StartupScript(format!("still running after {} seconds", CONNECT_TIMEOUT.as_secs())))??;
+        .map_err(|_| format!("still running after {} seconds", CONNECT_TIMEOUT.as_secs()))?
+        .map_err(|e| format!("could not start: {e}"))?;
     if out.status.success() {
-        return Ok(());
+        return Ok(out.stdout);
     }
     let stderr = String::from_utf8_lossy(&out.stderr);
     let last: String = stderr.trim().lines().last().unwrap_or_default().chars().take(300).collect();
-    Err(Error::StartupScript(match out.status.code() {
+    Err(match out.status.code() {
         Some(code) if last.is_empty() => format!("exited with status {code}"),
         Some(code) => format!("exited with status {code}: {last}"),
         None => "was stopped by a signal".into(),
-    }))
+    })
+}
+
+/// Runs the connection's startup script.
+pub async fn run_startup_script(script: &str) -> Result<()> {
+    run_shell(script).await.map(|_| ()).map_err(Error::StartupScript)
+}
+
+/// Runs the connection's password command: what it prints, without the line end, is the password. What it printed
+/// never goes into an error.
+pub async fn run_password_command(command: &str) -> Result<SecretString> {
+    if command.trim().is_empty() {
+        return Err(Error::PasswordCommand("is empty; enter one in the connection's settings".into()));
+    }
+    let out = run_shell(command).await.map_err(Error::PasswordCommand)?;
+    let mut password =
+        String::from_utf8(out).map_err(|_| Error::PasswordCommand("printed something not text".into()))?;
+    password.truncate(password.trim_end_matches(['\r', '\n']).len());
+    if password.is_empty() {
+        return Err(Error::PasswordCommand("printed nothing".into()));
+    }
+    Ok(password.into())
 }
 
 #[derive(Debug, Serialize)]
@@ -1010,6 +1041,32 @@ mod tests {
         tauri::async_runtime::block_on(async {
             let err = super::run_startup_script("echo first >&2; echo vpn down >&2; exit 3").await.unwrap_err();
             assert_eq!(err.to_string(), "startup script exited with status 3: vpn down");
+        });
+    }
+
+    #[test]
+    fn password_command_should_give_what_it_prints_without_the_line_end() {
+        use secrecy::ExposeSecret;
+        tauri::async_runtime::block_on(async {
+            let password = super::run_password_command("printf ' a b \\n'").await.unwrap();
+            assert_eq!(password.expose_secret(), " a b ");
+        });
+    }
+
+    #[test]
+    fn password_command_should_fail_when_it_is_empty_or_prints_nothing() {
+        tauri::async_runtime::block_on(async {
+            assert!(super::run_password_command(" ").await.is_err());
+            let err = super::run_password_command("true").await.unwrap_err();
+            assert_eq!(err.to_string(), "password command printed nothing");
+        });
+    }
+
+    #[test]
+    fn password_command_should_keep_its_output_out_of_the_error() {
+        tauri::async_runtime::block_on(async {
+            let err = super::run_password_command("echo hunter2; echo expired >&2; exit 2").await.unwrap_err();
+            assert_eq!(err.to_string(), "password command exited with status 2: expired");
         });
     }
 

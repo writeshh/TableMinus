@@ -274,7 +274,7 @@ const scriptsDrop = el("button", { type: "button", className: "primary", textCon
 const scriptsKeep = el("button", { type: "button", textContent: "Keep them" });
 const scriptsDialog = el("dialog", {},
   el("h3", { textContent: "Startup scripts" }),
-  el("p", { textContent: "Keep them only if you trust whoever made this file: they run each time you connect." }),
+  el("p", { textContent: "Keep them only if you trust whoever made this file: they run each time you connect. Without them, a connection that gets its password from a command asks for it instead." }),
   scriptsText, el("footer", {}, el("span", { className: "spacer" }), scriptsCancel, scriptsKeep, scriptsDrop));
 document.body.append(scriptsDialog);
 

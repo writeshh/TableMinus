@@ -4,6 +4,14 @@ What changed in each version of TableMinus. The app shows a version's section wh
 `scripts/latest-json.mjs` copies it into the release's `latest.json`: before a release, rename Unreleased to the
 version in `src-tauri/tauri.conf.json`.
 
+## Unreleased
+
+- New: a connection can get its password from a shell command, for short-lived tokens such as those of
+  `aws rds generate-db-auth-token`. Choose "From a command" beside the password. The command runs again for each new
+  sign-in: a connect, a reconnect, a backup, an import or an export. Its output is never saved.
+- Changed: startup scripts find tools installed with Homebrew (`/opt/homebrew/bin`, `/usr/local/bin`) when the app
+  starts from the Dock.
+
 ## 2.0.0
 
 - Security: DuckDB connections no longer let SQL read or write files and URLs other than the database. Before, a

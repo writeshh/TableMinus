@@ -45,7 +45,7 @@ Notable failure modes:
 | `mongodump`, `mongorestore` | MongoDB backup and restore (one `--archive`) | Same search; the newest version wins, since the database tools (100.x) work with every supported server. The password goes in a `--config` file (mode 0600, removed after the job), never in arguments; TLS and tunnels go in the `--uri` |
 | `git` | Themes and plugins from a Git repository | Shallow clone, HTTPS only, no prompts, no LFS, two-minute limit |
 | `docker ps`, `lsof` | Find Local Databases | Published ports and listening database processes |
-| `/bin/sh -c` | A connection's startup script | The user's own script; nothing interpolated into it |
+| `/bin/sh -c` | A connection's startup script and password command | The user's own code; nothing interpolated into it. 20 seconds at most, with Homebrew's folders added to `PATH`. A password command's output is the password: never logged, saved or put in an error |
 | Local AI agents (`claude`, `codex`, `gemini`, any command) | The assistant over ACP | Started without a shell; killed with their chat or at quit |
 
 ## AI providers

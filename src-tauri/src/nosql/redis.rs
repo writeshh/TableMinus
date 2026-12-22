@@ -582,7 +582,7 @@ pub async fn redis_connect(
     if saved.kind != Engine::Redis {
         return Err(Error::Invalid("not a Redis connection"));
     }
-    let password = store::password_for(&saved)?;
+    let password = store::password_for(&saved).await?;
     let ssh_secret = if saved.ssh.is_some() { store::stored(store::Secret::Ssh, &saved.name)? } else { None };
     let badge = saved.needs_credentials.then(|| saved.name.clone());
     let mut s = open_session(saved, password, ssh_secret, db).await?;

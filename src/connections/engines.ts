@@ -7,17 +7,17 @@ import { el } from "../dom.ts"; // with the extension, for engines.test.ts under
 export type Ssh = { host: string; port: number | null; user: string; key: string };
 export type Tls = { mode: string; ca: string; cert: string; key: string };
 export type Options = {
-  startup_sql: string; startup_script: string;
+  startup_sql: string; startup_script: string; password_command: string;
   direct_tls: boolean; no_channel_binding: boolean; system_schemas: boolean;
   socket: string; sni: string; cleartext_auth: boolean; file_access: boolean;
 };
 export const OPTIONS_DEFAULT: Options = {
-  startup_sql: "", startup_script: "", direct_tls: false, no_channel_binding: false, system_schemas: false,
+  startup_sql: "", startup_script: "", password_command: "", direct_tls: false, no_channel_binding: false, system_schemas: false,
   socket: "", sni: "", cleartext_auth: false, file_access: false,
 };
 export type Saved = {
   name: string; kind: string; url: string; tag: string; safety: Safety; ssh?: Ssh; tls?: Tls; options?: Options;
-  password_mode?: "keychain" | "ask" | "no_password"; color?: string | null; group?: string;
+  password_mode?: "keychain" | "ask" | "command" | "no_password"; color?: string | null; group?: string;
   /** A Postgres-compatible server it is shown as; it connects as `kind`. */
   flavor?: "cockroach";
   /** Found by discovery on a server that refused the default sign-in; cleared by the backend on the first connect. */

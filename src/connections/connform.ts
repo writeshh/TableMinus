@@ -123,8 +123,10 @@ export function openEditor(id: string, existing?: Saved, fresh = false, password
     }
   }
   showTlsFiles();
-  // Open the section when something in it is set, so saved options are never out of sight.
-  form.querySelector<HTMLDetailsElement>("details.more")!.open = !!existing?.options;
+  // Open the section when something in it is set, so saved options are never out of sight. The password command is
+  // not in it.
+  form.querySelector<HTMLDetailsElement>("details.more")!.open =
+    (Object.keys(OPTIONS_DEFAULT) as (keyof Options)[]).some((k) => k !== "password_command" && options[k] !== OPTIONS_DEFAULT[k]);
 
   const d = e.defaults;
   if (d) {
@@ -174,11 +176,14 @@ export function openEditor(id: string, existing?: Saved, fresh = false, password
 
 const val = (k: string) => field(k).value.trim() || field(k).placeholder;
 
-/** The password field says where a typed password goes. */
+/** The password field says where a typed password goes; a command has its own field instead. */
 function showPasswordMode() {
   const mode = field("password_mode").value;
   const fresh = FORM_SHAPES[editingKind]?.placeholder?.password ?? "None"; // what to type, before anything is stored
-  field("password").placeholder = mode === "ask" ? "Asked when connecting (used here for Test)" : mode === "no_password" ? "None" : editing ? "Unchanged (in keychain)" : fresh;
+  $("pw-command").hidden = mode !== "command";
+  field("password").disabled = mode === "command";
+  if (mode === "command") field("password").value = "";
+  field("password").placeholder = mode === "command" ? "Printed by the command" : mode === "ask" ? "Asked when connecting (used here for Test)" : mode === "no_password" ? "None" : editing ? "Unchanged (in keychain)" : fresh;
 }
 
 /** The keychain-stored secret's input: the login password, or for SQLite the SQLCipher passphrase. */
@@ -193,6 +198,7 @@ function formOptions(): Options | undefined {
   const o: Options = { ...OPTIONS_DEFAULT };
   for (const k of Object.keys(OPTIONS_DEFAULT) as (keyof Options)[]) {
     const input = field(`opt_${k}`);
+    if (k === "password_command" && field("password_mode").value !== "command") continue;
     if (input.closest<HTMLElement>("[data-engines]")?.hidden) continue;
     (o as Record<string, string | boolean>)[k] = typeof OPTIONS_DEFAULT[k] === "boolean" ? input.checked : input.value.trim();
   }
@@ -234,6 +240,7 @@ function formToSaved(): Saved {
   // Defaults are left out, as the backend writes them.
   const mode = isFile(editingKind) || editingKind === "d1" ? "keychain" : (field("password_mode").value as Saved["password_mode"]);
   if (mode !== "keychain") conn.password_mode = mode;
+  if (mode === "command" && !field("opt_password_command").value.trim()) throw "Enter the command that prints the password.";
   if (field("color").value) conn.color = field("color").value;
   if (field("group").value) conn.group = field("group").value;
   if (editingFlavor) conn.flavor = editingFlavor;

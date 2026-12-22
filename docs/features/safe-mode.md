@@ -46,7 +46,7 @@ Run All at a Safe level asks once. `batch_grant` prompts for Touch ID and return
 
 - **Passcode lock** (`app/passcode.rs`): while locked, every database request is refused, MCP's included. The app starts locked until it knows whether a passcode is set.
 - **Console log** masks password literals (`PASSWORD '…'`, `IDENTIFIED BY '…'`) before recording a statement (`console::redact`).
-- **Imported connections** with startup scripts are held until the user sees the scripts (`launcher::Scripts`).
+- **Imported connections** with startup scripts or a password command are held until the user sees them (`launcher::Scripts`).
 - **DDL undo note:** MySQL commits each DDL statement as it runs, so the previews say so, and a failure partway lists what already ran.
 
 ## Tests
@@ -57,4 +57,5 @@ Run All at a Safe level asks once. `batch_grant` prompts for Touch ID and return
 
 - Postgres still lets a function write to temporary tables inside a read-only transaction.
 - A Safe-level connection whose password mode is "Ask every time" has no saved password to check against.
+- With a password command, a Safe level checks what the command printed when the connection signed in. For a token nobody can type, use Touch ID.
 - Don't move any of these checks into the UI only. The backend check is the guarantee, the UI is the prompt.

@@ -204,7 +204,7 @@ pub async fn elastic_connect(
     if saved.kind != Engine::Elasticsearch {
         return Err(Error::Invalid("not an Elasticsearch connection"));
     }
-    let password = store::password_for(&saved)?;
+    let password = store::password_for(&saved).await?;
     let ssh_secret = if saved.ssh.is_some() { store::stored(store::Secret::Ssh, &saved.name)? } else { None };
     let s = open_session(saved, password, ssh_secret).await?;
     let r = info(&s).await;

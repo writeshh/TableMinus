@@ -188,8 +188,8 @@ async fn keep_stderr(stream: tokio::process::ChildStderr, tail: Arc<Mutex<String
     let _ = done.send(());
 }
 
-/// PATH for the agent: this process's, then the usual places for `npx` and agents.
-fn agent_path() -> std::ffi::OsString {
+/// PATH for the agent (and for connections' shell commands): this process's, then the usual places for tools.
+pub(crate) fn agent_path() -> std::ffi::OsString {
     let mut dirs: Vec<std::path::PathBuf> =
         std::env::var_os("PATH").map_or_default(|p| std::env::split_paths(&p).collect());
     dirs.extend(MORE_PATH.iter().map(std::path::PathBuf::from));

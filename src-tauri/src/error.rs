@@ -159,6 +159,8 @@ pub enum Error {
     SshNewHostKey { host: String, port: u16, fingerprint: String },
     #[error("startup script {0}")]
     StartupScript(String),
+    #[error("password command {0}")]
+    PasswordCommand(String),
     #[error("startup SQL: {0}")]
     StartupSql(Box<Error>),
     #[error("SQLite's ALTER TABLE can't {0}; the table has to be rebuilt")]

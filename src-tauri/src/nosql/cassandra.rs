@@ -226,7 +226,7 @@ pub async fn cassandra_connect(
     if saved.kind != Engine::Cassandra {
         return Err(Error::Invalid("not a Cassandra connection"));
     }
-    let password = store::password_for(&saved)?;
+    let password = store::password_for(&saved).await?;
     let ssh_secret = if saved.ssh.is_some() { store::stored(store::Secret::Ssh, &saved.name)? } else { None };
     let s = open_session(saved, password, ssh_secret, database).await?;
     let r = info(&s).await;

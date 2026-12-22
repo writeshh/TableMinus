@@ -36,8 +36,8 @@ All of these are written to a temporary file and renamed into place, and a file 
 | `safety` | `safety::Safety`: `silent`, `alert1`, `alert2` (default), `safe1`, `safe2`. Old files with `confirm_writes: bool` still load (true is Alert 2) |
 | `ssh` | `{ host, port, user, key }`; blank `key` means `~/.ssh/config`, the agent, then default keys |
 | `tls` | `{ mode, ca, cert, key }`; modes Disable / Prefer / Require / Verify CA / Verify full, with libpq meanings |
-| `options` | `db::Options`: startup SQL, startup script, Postgres direct TLS, no channel binding, system schemas, a Unix socket, MySQL SNI and cleartext auth |
-| `password_mode` | `keychain` (default), `ask` (held in memory until the workspace closes), `no_password` |
+| `options` | `db::Options`: startup SQL, startup script, password command, Postgres direct TLS, no channel binding, system schemas, a Unix socket, MySQL SNI and cleartext auth |
+| `password_mode` | `keychain` (default), `ask` (held in memory until the workspace closes), `command` (printed by `options.password_command`, which runs for each new sign-in, before the startup script), `no_password` |
 | `color` | Status colour, one of five swatches |
 | `group` | Launcher group name; empty when ungrouped |
 | `flavor` | A Postgres-compatible server it's labelled as (`cockroach`); it still connects as `kind` |
@@ -56,7 +56,7 @@ The `dev.ritesh.dbmanager` names predate the TableMinus name and must stay: rena
 
 **Linux without a Secret Service:** the same entries go into `secrets.vault`, one JSON map sealed with AES-256-GCM under a key from argon2id and a master password, typed once per session. Until then reads and writes fail with `vault_locked`, and the UI asks (`src/shell/vault.ts`). "Forgot master password?" starts a new vault and keeps the old file renamed.
 
-**Exported connection files:** sealed the same way (AES-256-GCM, argon2id key from a file password). Passwords go only into a password-protected file. An imported connection that carries a startup script is held back until the user has seen the script and chosen to keep or drop it.
+**Exported connection files:** sealed the same way (AES-256-GCM, argon2id key from a file password). Passwords go only into a password-protected file. An imported connection that carries a startup script or a password command is held back until the user has seen it and chosen to keep or drop it. Dropping a password command sets the mode to `ask`.
 
 ## Sessions (in memory)
 

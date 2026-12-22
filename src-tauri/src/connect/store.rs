@@ -79,6 +79,8 @@ pub enum PasswordMode {
     /// Asked for at connect and kept in memory only while the app runs; see [`set_session_password`].
     Ask,
     NoPassword,
+    /// Printed by [`Options::password_command`], which runs for each new sign-in; never kept on disk.
+    Command,
 }
 
 impl PasswordMode {
@@ -271,7 +273,7 @@ pub fn set_session_password(name: &str, password: Option<SecretString>) {
 }
 
 /// The database password to connect with, from wherever the connection keeps it.
-pub fn password_for(c: &Saved) -> Result<Option<SecretString>> {
+pub async fn password_for(c: &Saved) -> Result<Option<SecretString>> {
     match c.password_mode {
         PasswordMode::Keychain => stored(Secret::Database, &c.name),
         PasswordMode::NoPassword => Ok(None),
@@ -279,7 +281,14 @@ pub fn password_for(c: &Saved) -> Result<Option<SecretString>> {
             let session = SESSION.lock().unwrap_or_else(PoisonError::into_inner);
             session.get(&c.name).cloned().map(Some).ok_or(Error::AskPassword)
         }
+        PasswordMode::Command => crate::sql::db::run_password_command(&c.options.password_command).await.map(Some),
     }
+}
+
+/// The password for another sign-in with an open connection's settings: `kept`, the one it signed in with, unless a
+/// command gives it. A command's token may be too old by now, so it runs again.
+pub async fn password_again(c: &Saved, kept: Option<SecretString>) -> Result<Option<SecretString>> {
+    if c.password_mode == PasswordMode::Command { password_for(c).await } else { Ok(kept) }
 }
 
 /// The stored secret, or None when there isn't one.
@@ -639,8 +648,9 @@ mod tests {
 
     #[test]
     fn password_for_asks_until_a_session_password_is_given() {
-        use super::{PasswordMode, password_for, set_session_password};
+        use super::{PasswordMode, set_session_password};
         use secrecy::ExposeSecret;
+        let password_for = |c: &Saved| tauri::async_runtime::block_on(super::password_for(c));
         let c = Saved { name: "ask-test".into(), password_mode: PasswordMode::Ask, ..conn("x", "postgres://u@h/db") };
         assert!(matches!(password_for(&c), Err(crate::error::Error::AskPassword)));
         set_session_password("ask-test", Some("pw".into()));
@@ -649,6 +659,20 @@ mod tests {
         assert!(password_for(&c).is_err());
         let none = Saved { password_mode: PasswordMode::NoPassword, ..c };
         assert!(password_for(&none).unwrap().is_none());
+    }
+
+    #[test]
+    fn password_again_runs_the_command_again_and_otherwise_keeps_the_password() {
+        use secrecy::ExposeSecret;
+        let again = |c: &Saved| {
+            let password = tauri::async_runtime::block_on(super::password_again(c, Some("old".into())));
+            password.unwrap().unwrap().expose_secret().to_string()
+        };
+        let mut c = Saved { password_mode: PasswordMode::Command, ..conn("token", "postgres://u@h/db") };
+        c.options.password_command = "echo new".into();
+        assert_eq!(again(&c), "new");
+        c.password_mode = PasswordMode::Ask;
+        assert_eq!(again(&c), "old");
     }
 
     #[test]

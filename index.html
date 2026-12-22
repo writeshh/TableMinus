@@ -72,9 +72,11 @@
             <select name="password_mode" data-f="password_mode" aria-label="Password storage" title="Where the password is kept">
               <option value="keychain">Store in keychain</option>
               <option value="ask">Ask every time</option>
+              <option value="command">From a command</option>
               <option value="no_password">No password</option>
             </select>
           </div>
+          <label id="pw-command" hidden>Command <textarea name="opt_password_command" rows="2" spellcheck="false" placeholder="Shell command that prints the password, e.g. aws rds generate-db-auth-token …"></textarea></label>
           <label data-f="database"><span>Database</span> <input name="database" placeholder="database name" /></label>
           <label data-f="ssl"><span>SSL mode</span> <select name="ssl"></select></label>
           <div class="tls-files">

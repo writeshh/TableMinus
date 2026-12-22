@@ -22,7 +22,7 @@ fn mongo_saved(app: &AppHandle, name: &str) -> Result<Option<Saved>> {
 async fn session(app: &AppHandle, saved: Saved, name: &str) -> Result<tokio::sync::OwnedMutexGuard<super::Session>> {
     let sessions = app.state::<Sessions>();
     if sessions.existing(name).await.is_none() {
-        let password = store::password_for(&saved)?;
+        let password = store::password_for(&saved).await?;
         let ssh_secret = if saved.ssh.is_some() { store::stored(store::Secret::Ssh, &saved.name)? } else { None };
         sessions.insert_new(name.to_string(), open_session(saved, password, ssh_secret, None).await?).await;
     }

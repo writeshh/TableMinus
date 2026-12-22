@@ -212,7 +212,7 @@ pub async fn dynamo_connect(
     if saved.kind != Engine::Dynamodb {
         return Err(Error::Invalid("not a DynamoDB connection"));
     }
-    let secret = store::password_for(&saved)?;
+    let secret = store::password_for(&saved).await?;
     let ssh_secret = if saved.ssh.is_some() { store::stored(store::Secret::Ssh, &saved.name)? } else { None };
     let s = open_session(saved, secret, ssh_secret).await?;
     let r = info(&s).await;

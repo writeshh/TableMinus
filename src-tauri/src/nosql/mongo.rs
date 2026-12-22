@@ -162,7 +162,7 @@ pub(crate) struct ForJob {
 }
 
 pub(crate) async fn open_for_job(saved: Saved) -> Result<ForJob> {
-    let password = store::password_for(&saved)?;
+    let password = store::password_for(&saved).await?;
     let ssh_secret = if saved.ssh.is_some() { store::stored(store::Secret::Ssh, &saved.name)? } else { None };
     let s = open_session(saved, password, ssh_secret, None).await?;
     let server = info(&s).await?.server;
@@ -227,7 +227,7 @@ pub async fn mongo_connect(
     if saved.kind != Engine::Mongodb {
         return Err(Error::Invalid("not a MongoDB connection"));
     }
-    let password = store::password_for(&saved)?;
+    let password = store::password_for(&saved).await?;
     let ssh_secret = if saved.ssh.is_some() { store::stored(store::Secret::Ssh, &saved.name)? } else { None };
     let badge = saved.needs_credentials.then(|| saved.name.clone());
     let s = open_session(saved, password, ssh_secret, database).await?;
