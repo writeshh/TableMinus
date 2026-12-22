@@ -501,7 +501,7 @@ dialog.transfer .opts label:not(.check) { margin-left: -106px; }
 .note-head { display: flex; align-items: center; gap: 8px; }
 .note-time { color: var(--muted); font-size: var(--text-sm); font-variant-numeric: tabular-nums; }
 .note-text { color: var(--muted); font-size: var(--text-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.notes li.failed .note-text { color: var(--danger); }
+.notes li.failed .note-text { color: var(--danger); white-space: pre-wrap; max-height: 12em; overflow: auto; }
 /* Toasts (toast.ts): a notice about an action, in the same stack as the job cards. An error carries the danger wash
    and edge; its words say what failed. */
 .toast { display: flex; align-items: flex-start; gap: 8px; padding: 10px 8px 10px 14px; border: 1px solid var(--line); border-radius: var(--radius-2xl); background: var(--raised); box-shadow: var(--shadow-popover); animation: rise 180ms ease-out; }

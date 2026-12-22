@@ -3,6 +3,7 @@
 
 use crate::error::{Error, Result};
 use crate::sql::db::{Conn, Dialect, Engine};
+use crate::sql::driver::skip_comments;
 use crate::transfer::jobs::{Job, Progress};
 use serde::{Deserialize, Serialize};
 use std::fs::File;
@@ -538,19 +539,78 @@ fn dollar_tag(s: &str) -> Option<&str> {
     ok.then(|| &s[..end + 2])
 }
 
-/// Runs a `.sql` file statement by statement, stopping at the first that fails. Returns the statements run.
-pub async fn run_sql(conn: &mut Conn, engine: Engine, path: &Path, job: &Job) -> Result<u64> {
+/// Whether statements after `sql`, which failed, could do harm: they may be pieces of it, because [`Splitter`] cuts
+/// the body of a trigger or a procedure at its semicolons and doesn't know `DELIMITER` or `COPY … FROM stdin` data,
+/// or they may be meant for the database it failed to switch to.
+fn needed_by_the_next(engine: Engine, sql: &str) -> bool {
+    match engine {
+        Engine::Postgres => {
+            sql.lines().any(|l| l.starts_with("\\c ") || l.starts_with("\\connect")) || {
+                let words = words(sql, usize::MAX);
+                match words.first().map_or("", String::as_str) {
+                    "copy" => words.iter().any(|w| w == "stdin"),
+                    // Other bodies are in quotes, which the splitter keeps whole.
+                    "create" => words.iter().any(|w| w == "atomic") || words.iter().take(4).any(|w| w == "rule"),
+                    _ => false,
+                }
+            }
+        }
+        // `GO` ends a batch without a semicolon, so any line can start a statement.
+        Engine::Mssql => opens_a_body(sql) || sql.lines().any(opens_a_body),
+        _ => opens_a_body(sql),
+    }
+}
+
+/// Whether `sql` starts like a statement that holds others, or one that switches database.
+fn opens_a_body(sql: &str) -> bool {
+    let words = words(sql, 20);
+    let mut rest = words.iter().map(String::as_str);
+    match rest.next().unwrap_or("") {
+        "delimiter" | "declare" | "if" | "while" | "for" | "loop" | "end" | "use" => true,
+        "begin" => !matches!(
+            rest.next(),
+            None | Some("transaction" | "tran" | "work" | "immediate" | "deferred" | "exclusive" | "concurrent")
+        ),
+        "create" | "alter" => rest
+            .find_map(|w| match w {
+                "trigger" | "procedure" | "proc" | "function" | "package" | "event" | "type" => Some(true),
+                "table" | "view" | "index" | "database" | "schema" | "sequence" | "user" | "role" => Some(false),
+                _ => None,
+            })
+            .unwrap_or(false),
+        _ => false,
+    }
+}
+
+/// The first `max` words of `sql` in lowercase, after any comments it starts with.
+fn words(sql: &str, max: usize) -> Vec<String> {
+    let mut code = skip_comments(sql);
+    while let Some(comment) = code.strip_prefix('#') {
+        code = skip_comments(comment.split_once('\n').map_or("", |(_, after)| after));
+    }
+    code.split(|c: char| !c.is_alphanumeric() && c != '_')
+        .filter(|w| !w.is_empty())
+        .take(max)
+        .map(str::to_lowercase)
+        .collect()
+}
+
+/// Runs a `.sql` file statement by statement and returns how many succeeded. It stops at the first that fails; with
+/// `keep_going` it records the failure in `job` and goes on, unless the connection is gone or
+/// [`needed_by_the_next`] says it isn't safe.
+pub async fn run_sql(conn: &mut Conn, engine: Engine, path: &Path, keep_going: bool, job: &Job) -> Result<u64> {
     let file = open(path)?;
     let size = file.metadata()?.len();
     let mut r = BufReader::new(file);
     let mut split = Splitter::new(engine);
     let mut line = String::new();
     let mut read = 0;
-    let mut n = 0;
+    let (mut n, mut failed, mut line_no) = (0, 0, 0u64);
     loop {
         line.clear();
         let got = (&mut r).take((MAX_RECORD + 1) as u64).read_line(&mut line)?;
         read += got as u64;
+        line_no += u64::from(got > 0);
         let statements = if got == 0 {
             std::mem::replace(&mut split, Splitter::new(engine)).finish().into_iter().collect()
         } else {
@@ -560,11 +620,20 @@ pub async fn run_sql(conn: &mut Conn, engine: Engine, path: &Path, job: &Job) ->
             job.check()?;
             n += 1;
             // Rows a SELECT returns aren't wanted; keeping none bounds memory.
-            conn.query_limited(&sql, Some(0)).await.map_err(|e| Error::Statement { n, source: Box::new(e) })?;
+            if let Err(e) = conn.query_limited(&sql, Some(0)).await {
+                if !keep_going || conn.lost_by(&e) {
+                    return Err(Error::Statement { n, source: Box::new(e) });
+                }
+                if needed_by_the_next(engine, &sql) {
+                    return Err(Error::StatementNeeded { n, source: Box::new(e) });
+                }
+                failed += 1;
+                job.failed(format!("Statement {n}, up to line {line_no}: {e}"));
+            }
             job.report(Progress { items: 1, done: read, total: Some(size), rows: n, ..Progress::default() });
         }
         if got == 0 {
-            return Ok(n);
+            return Ok(n - failed);
         }
     }
 }
@@ -820,12 +889,76 @@ mod tests {
                 "ok.sql",
                 "insert into people values (1, 'a;b', null);\ninsert into people values (2, 'c', null)\n",
             );
-            assert_eq!(super::run_sql(&mut c, Engine::Sqlite, &p, &Job::quiet()).await.unwrap(), 2);
+            assert_eq!(super::run_sql(&mut c, Engine::Sqlite, &p, false, &Job::quiet()).await.unwrap(), 2);
             assert_eq!(rows(&mut c).await.len(), 2);
             let p = file("bad.sql", "select 1;\nselec 2;\nselect 3;");
-            let err = super::run_sql(&mut c, Engine::Sqlite, &p, &Job::quiet()).await.unwrap_err();
+            let err = super::run_sql(&mut c, Engine::Sqlite, &p, false, &Job::quiet()).await.unwrap_err();
             assert!(err.to_string().starts_with("statement 2: "), "{err}");
         });
+    }
+
+    #[test]
+    fn sql_import_told_to_go_on_should_report_failures_and_run_the_rest() {
+        tauri::async_runtime::block_on(async {
+            let mut c = db().await;
+            let bad = "insert into people values (1, 'twice', null);\n".repeat(12);
+            let p = file(
+                "go-on.sql",
+                &format!("insert into people values (1, 'a', null);\n{bad}insert into people values (2, 'b', null)"),
+            );
+            let job = Job::quiet();
+            assert_eq!(super::run_sql(&mut c, Engine::Sqlite, &p, true, &job).await.unwrap(), 2);
+            assert_eq!(rows(&mut c).await.len(), 2);
+            let f = job.failures();
+            assert_eq!((f.count, f.first.len()), (12, 10));
+            assert!(f.first[0].starts_with("Statement 2, up to line 2: "), "{}", f.first[0]);
+        });
+    }
+
+    #[test]
+    fn sql_import_told_to_go_on_should_not_run_the_body_of_a_failed_trigger() {
+        tauri::async_runtime::block_on(async {
+            let mut c = db().await;
+            let p = file(
+                "trigger.sql",
+                "insert into people values (1, 'a', null);\nselec 1;\ncreate trigger t after insert on people begin\n\
+                 select 1;\ndelete from people;\nend;\n",
+            );
+            let job = Job::quiet();
+            let err = super::run_sql(&mut c, Engine::Sqlite, &p, true, &job).await.unwrap_err();
+            assert!(err.to_string().starts_with("statement 3: "), "{err}");
+            assert_eq!(job.failures().count, 1, "the failure before it is still reported");
+            assert_eq!(rows(&mut c).await.len(), 1, "the trigger's DELETE didn't run");
+        });
+    }
+
+    #[test]
+    fn only_a_failure_the_next_statements_need_should_stop_an_import() {
+        let stops = [
+            (Engine::Mysql, "# routines\nDELIMITER"),
+            (Engine::Mysql, "CREATE DEFINER=`root`@`%` PROCEDURE p() BEGIN delete from t"),
+            (Engine::Mysql, "use other"),
+            (Engine::Mssql, "insert into t values (1)\nGO\nCREATE OR ALTER PROC p AS BEGIN delete from t"),
+            (Engine::Oracle, "create or replace package body p is x number"),
+            (Engine::Oracle, "begin delete from t"),
+            (Engine::Postgres, "COPY public.t (a) FROM stdin"),
+            (Engine::Postgres, "\\connect other\n\ncreate table t(a int)"),
+            (Engine::Postgres, "create function f() returns int begin atomic select 1"),
+        ];
+        for (engine, sql) in stops {
+            assert!(super::needed_by_the_next(engine, sql), "{sql}");
+        }
+        let goes_on = [
+            (Engine::Mysql, "create table event(a int)"),
+            (Engine::Mysql, "insert into t values ('begin; if')"),
+            (Engine::Sqlite, "begin transaction"),
+            (Engine::Mssql, "alter table t add a int"),
+            (Engine::Postgres, "create function f() returns int as $$ begin return 1; end $$ language plpgsql"),
+            (Engine::Postgres, "create trigger t after insert on a execute function f()"),
+        ];
+        for (engine, sql) in goes_on {
+            assert!(!super::needed_by_the_next(engine, sql), "{sql}");
+        }
     }
 
     /// Creates and drops a scratch database on the local MySQL.

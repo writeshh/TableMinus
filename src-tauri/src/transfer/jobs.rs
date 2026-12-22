@@ -34,7 +34,18 @@ pub struct Progress {
 pub struct Job {
     cancel: Arc<AtomicBool>,
     report: Box<dyn Fn(Progress) + Send + Sync>,
+    failures: Arc<std::sync::Mutex<Failures>>,
 }
+
+/// The statements a job went on after.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct Failures {
+    pub count: u64,
+    /// The errors of the first [`MAX_FAILURES`].
+    pub first: Vec<String>,
+}
+
+const MAX_FAILURES: usize = 10;
 
 impl Job {
     /// [`Error::Cancelled`] once the user has cancelled.
@@ -46,9 +57,23 @@ impl Job {
         (self.report)(p);
     }
 
+    /// Records an error the job goes on after.
+    pub fn failed(&self, error: String) {
+        let mut f = self.failures.lock().unwrap_or_else(PoisonError::into_inner);
+        f.count += 1;
+        if f.first.len() < MAX_FAILURES {
+            f.first.push(error);
+        }
+    }
+
+    #[cfg(test)]
+    pub fn failures(&self) -> Failures {
+        self.failures.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
     #[cfg(test)]
     pub fn quiet() -> Job {
-        Job { cancel: Arc::default(), report: Box::new(|_| {}) }
+        Job { cancel: Arc::default(), report: Box::new(|_| {}), failures: Arc::default() }
     }
 
     #[cfg(test)]
@@ -69,6 +94,7 @@ struct Done {
     id: u64,
     rows: u64,
     error: Option<String>,
+    failures: Failures,
 }
 
 /// What a job needs to open its own connection like the live one, including the database chosen since.
@@ -133,8 +159,10 @@ where
     let cancel = Arc::new(AtomicBool::new(false));
     jobs.running.lock().unwrap_or_else(PoisonError::into_inner).insert(id, cancel.clone());
     let emitter = app.clone();
+    let failures = Arc::<std::sync::Mutex<Failures>>::default();
     let job = Job {
         cancel,
+        failures: failures.clone(),
         report: Box::new(move |p| {
             // Nobody listening (the window is closing) is fine; the job goes on regardless.
             let _ = emitter.emit("job-progress", (id, p));
@@ -143,9 +171,10 @@ where
     tauri::async_runtime::spawn_blocking(move || {
         let result = tauri::async_runtime::block_on(work(job));
         app.state::<Jobs>().running.lock().unwrap_or_else(PoisonError::into_inner).remove(&id);
+        let failures = failures.lock().unwrap_or_else(PoisonError::into_inner).clone();
         let done = match result {
-            Ok(rows) => Done { id, rows, error: None },
-            Err(e) => Done { id, rows: 0, error: Some(e.to_string()) },
+            Ok(rows) => Done { id, rows, error: None, failures },
+            Err(e) => Done { id, rows: 0, error: Some(e.to_string()), failures },
         };
         let _ = app.emit("job-done", done); // as above
     });
@@ -200,21 +229,23 @@ pub async fn start_import(
     }))
 }
 
-/// Starts running a `.sql` file statement by statement. Safe mode applies.
+/// Starts running a `.sql` file statement by statement; see [`import::run_sql`]. Safe mode applies.
 #[tauri::command]
+#[expect(clippy::too_many_arguments, reason = "each is a field of the request the UI sends, or state Tauri injects")]
 pub async fn start_sql_import(
     app: AppHandle,
     open: State<'_, Open>,
     jobs: State<'_, Jobs>,
     name: String,
     path: PathBuf,
+    keep_going: bool,
     confirmed: bool,
     unlock: Option<Unlock>,
 ) -> Result<u64> {
     let target = Target::of(&open, &name, Some(false), confirmed, unlock).await?;
     Ok(spawn(app, &jobs, move |job| async move {
         let mut conn = target.open().await?;
-        import::run_sql(&mut conn, target.saved.kind, &path, &job).await
+        import::run_sql(&mut conn, target.saved.kind, &path, keep_going, &job).await
     }))
 }
 

@@ -43,6 +43,11 @@ pub(crate) fn only_comments(sql: &str) -> bool {
 
 /// The statement's first word, lower case.
 pub(crate) fn first_word(sql: &str) -> String {
+    skip_comments(sql).split(|c: char| !c.is_ascii_alphabetic()).next().unwrap_or_default().to_ascii_lowercase()
+}
+
+/// `sql` from its first character that isn't whitespace or in a `--` or `/* */` comment.
+pub(crate) fn skip_comments(sql: &str) -> &str {
     let mut rest = sql.trim_start();
     while rest.starts_with("--") || rest.starts_with("/*") {
         rest = if let Some(r) = rest.strip_prefix("--") {
@@ -52,7 +57,7 @@ pub(crate) fn first_word(sql: &str) -> String {
         }
         .trim_start();
     }
-    rest.split(|c: char| !c.is_ascii_alphabetic()).next().unwrap_or_default().to_ascii_lowercase()
+    rest
 }
 
 /// The most results one call keeps; statements after that still run, but their results are dropped.

@@ -14,6 +14,9 @@ version in `src-tauri/tauri.conf.json`.
   sign-in: a connect, a reconnect, a backup, an import or an export. Its output is never saved.
 - New: export tables and query results to Excel (`.xlsx`). Numbers are numbers in the sheet, except where Excel would
   change them: values with leading zeros or more than 15 digits, and text columns, stay text. Dates are text too.
+- New: a `.sql` import can go on after errors. Check "Ignore errors and continue"; the job lists the first 10 errors at
+  the end. It still stops when the connection is lost, or at a failed trigger, procedure, `USE` or `COPY … FROM stdin`,
+  because the statements after those could then do harm.
 - Changed: startup scripts find tools installed with Homebrew (`/opt/homebrew/bin`, `/usr/local/bin`) when the app
   starts from the Dock.
 - Fixed: the matched letters in Open Anything were spaced apart.

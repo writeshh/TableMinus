@@ -187,6 +187,9 @@ pub enum Error {
     Cancelled,
     #[error("statement {n}: {source}")]
     Statement { n: u64, source: Box<Error> },
+    /// An import told to go on after errors stops anyway at a statement the next ones may be part of.
+    #[error("statement {n}: {source} (stopped here, because the statements after it may be parts of it or need it)")]
+    StatementNeeded { n: u64, source: Box<Error> },
     #[error("not a JSON array of objects: {0}")]
     JsonImport(serde_json::Error),
     /// An update or delete would hit several rows. The UI offers row identity.

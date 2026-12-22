@@ -35,7 +35,8 @@ export type Ctx = {
 };
 
 type Progress = { item: number; items: number; done: number; total: number | null; rows: number };
-type Done = { id: number; rows: number; error: string | null };
+/** `failures`: statements a SQL file went on after, with the errors of the first ones. */
+type Done = { id: number; rows: number; error: string | null; failures?: { count: number; first: string[] } };
 type Preview = { fields: string[]; rows: (string | null)[][] };
 
 const fmt = (n: number) => n.toLocaleString();
@@ -83,13 +84,20 @@ function finish(d: Done) {
   shown.delete(d.id);
   s.bar.max = 1;
   s.bar.value = d.error ? 0 : 1;
-  s.text.textContent = d.error ?? `Done · ${fmt(d.rows)} rows`;
-  s.text.className = d.error ? "error-text" : "";
+  const { count, first } = d.failures ?? { count: 0, first: [] };
+  s.text.textContent = d.error ?? (count ? `Done · ${fmt(d.rows)} statements ran, ${fmt(count)} failed` : `Done · ${fmt(d.rows)} rows`);
+  s.text.className = d.error || count ? "error-text" : "";
+  const report = count ? [d.error ? `${fmt(count)} failed before that:` : "", ...first, count > first.length ? `… and ${fmt(count - first.length)} more` : ""].filter(Boolean).join("\n") : "";
+  if (report) {
+    const card = s.button.closest(".job")!;
+    card.classList.add("failed");
+    card.querySelector(".job-foot")!.before(el("div", { className: "job-line", textContent: report }));
+  }
   s.button.textContent = "Close";
   s.button.disabled = false;
   s.button.onclick = () => s.button.closest(".job")?.remove();
   if (!d.error && s.paths.length) s.button.before(revealButton(s.paths));
-  notify(s.label, s.text.textContent, !d.error, d.error ? [] : s.paths);
+  notify(s.label, [s.text.textContent, report].filter(Boolean).join("\n"), !d.error && !count, d.error ? [] : s.paths);
   s.after?.(d);
 }
 
@@ -302,13 +310,15 @@ async function sqlWizard(ctx: Ctx, path: string) {
   const run = el("button", { type: "button", className: "primary", textContent: "Run" });
   const cancel = el("button", { type: "button", textContent: "Cancel" });
   cancel.onclick = () => d.close();
+  const goOn = check("Ignore errors and continue", false);
+  goOn.label.title = "The first 10 errors are listed at the end. A failed trigger, procedure or USE still stops the file.";
   d.append(
     el("p", { className: "hint", textContent: `Every statement runs on "${connName(ctx.conn)}", one after another, stopping at the first error.` }),
-    pre, el("footer", {}, el("span", { className: "spacer" }), cancel, run),
+    pre, goOn.label, el("footer", {}, el("span", { className: "spacer" }), cancel, run),
   );
   run.onclick = () => {
     d.close();
-    startJob(ctx, `Run ${baseName(path)}`, "start_sql_import", { path }, (r) => !r.error && ctx.imported(""));
+    startJob(ctx, `Run ${baseName(path)}`, "start_sql_import", { path, keepGoing: goOn.input.checked }, () => ctx.imported("")); // after an error too: what ran before it stays
   };
   d.showModal();
   try {
