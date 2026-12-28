@@ -175,44 +175,6 @@ impl Tls {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::{Tls, TlsMode};
-
-    #[test]
-    fn checks_should_only_encrypt_for_prefer_and_require() {
-        for mode in [TlsMode::Prefer, TlsMode::Require] {
-            assert_eq!(Tls { mode, ..Tls::default() }.checks(), (false, false), "{mode:?}");
-        }
-    }
-
-    #[test]
-    fn checks_should_verify_the_chain_when_a_ca_is_given() {
-        let tls = Tls { mode: TlsMode::Require, ca: "/ca.pem".into(), ..Tls::default() };
-        assert_eq!(tls.checks(), (true, false));
-    }
-
-    #[test]
-    fn checks_should_verify_the_host_only_for_verify_full() {
-        assert_eq!(Tls { mode: TlsMode::VerifyCa, ..Tls::default() }.checks(), (true, false));
-        assert_eq!(Tls { mode: TlsMode::VerifyFull, ..Tls::default() }.checks(), (true, true));
-    }
-
-    #[test]
-    fn postgres_should_refuse_a_certificate_without_its_key() {
-        let tls = Tls { mode: TlsMode::Require, cert: "/client.pem".into(), ..Tls::default() };
-        let err = tls.postgres().err().unwrap();
-        assert_eq!(err.to_string(), "a client certificate needs both the certificate file and its key file");
-    }
-
-    #[test]
-    fn mysql_should_report_a_missing_ca_file() {
-        let tls = Tls { mode: TlsMode::VerifyCa, ca: "/no/such/ca.pem".into(), ..Tls::default() };
-        let err = tls.mysql(None).err().unwrap();
-        assert!(err.to_string().starts_with("can't read /no/such/ca.pem:"), "{err}");
-    }
-}
-
 /// Require's certificate check for rustls: none, as libpq's `require` (the signature is still checked, so the
 /// connection is encrypted to whoever holds the certificate's key).
 #[derive(Debug)]
@@ -256,5 +218,43 @@ impl rustls::client::danger::ServerCertVerifier for NoCheck {
 
     fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
         self.0.signature_verification_algorithms.supported_schemes()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Tls, TlsMode};
+
+    #[test]
+    fn checks_should_only_encrypt_for_prefer_and_require() {
+        for mode in [TlsMode::Prefer, TlsMode::Require] {
+            assert_eq!(Tls { mode, ..Tls::default() }.checks(), (false, false), "{mode:?}");
+        }
+    }
+
+    #[test]
+    fn checks_should_verify_the_chain_when_a_ca_is_given() {
+        let tls = Tls { mode: TlsMode::Require, ca: "/ca.pem".into(), ..Tls::default() };
+        assert_eq!(tls.checks(), (true, false));
+    }
+
+    #[test]
+    fn checks_should_verify_the_host_only_for_verify_full() {
+        assert_eq!(Tls { mode: TlsMode::VerifyCa, ..Tls::default() }.checks(), (true, false));
+        assert_eq!(Tls { mode: TlsMode::VerifyFull, ..Tls::default() }.checks(), (true, true));
+    }
+
+    #[test]
+    fn postgres_should_refuse_a_certificate_without_its_key() {
+        let tls = Tls { mode: TlsMode::Require, cert: "/client.pem".into(), ..Tls::default() };
+        let err = tls.postgres().err().unwrap();
+        assert_eq!(err.to_string(), "a client certificate needs both the certificate file and its key file");
+    }
+
+    #[test]
+    fn mysql_should_report_a_missing_ca_file() {
+        let tls = Tls { mode: TlsMode::VerifyCa, ca: "/no/such/ca.pem".into(), ..Tls::default() };
+        let err = tls.mysql(None).err().unwrap();
+        assert!(err.to_string().starts_with("can't read /no/such/ca.pem:"), "{err}");
     }
 }
