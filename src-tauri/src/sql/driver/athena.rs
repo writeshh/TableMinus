@@ -179,7 +179,7 @@ impl Athena {
             Auth::Profile(_, None) => return Err(Error::Invalid("the AWS profile has no keys")),
         };
         let body = body.to_string().into_bytes();
-        let headers = sigv4::json_headers(
+        let headers = sigv4::post_headers(
             &self.endpoint.host_header(),
             &format!("AmazonAthena.{action}"),
             "application/x-amz-json-1.1",

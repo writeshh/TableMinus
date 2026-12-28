@@ -86,10 +86,12 @@ impl Endpoint {
             .method(method)
             .uri(path)
             .header(header::HOST, self.host_header())
-            .header(header::ACCEPT, "application/json")
             .header(header::CONNECTION, "close");
         if !headers.iter().any(|(name, _)| name == header::CONTENT_TYPE) {
             request = request.header(header::CONTENT_TYPE, "application/json");
+        }
+        if !headers.iter().any(|(name, _)| name == header::ACCEPT) {
+            request = request.header(header::ACCEPT, "application/json");
         }
         for (name, value) in headers {
             request = request.header(name, value);

@@ -706,7 +706,7 @@ impl Driver for Snowflake {
 }
 
 #[cfg(test)]
-pub(super) mod tests {
+pub(crate) mod tests {
     use super::{Snowflake, account, cell, claims, needs_session, transaction_word, typed_name, written_in};
     use crate::connect::tls::Tls;
     use crate::error::Error;

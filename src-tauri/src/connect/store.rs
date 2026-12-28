@@ -81,9 +81,17 @@ pub enum PasswordMode {
     NoPassword,
     /// Printed by [`Options::password_command`], which runs for each new sign-in; never kept on disk.
     Command,
+    /// Made with AWS keys for each new sign-in ([`crate::connect::aws`]). The keychain has the secret access key, if the
+    /// connection names an access key and not a profile.
+    AwsIam,
 }
 
 impl PasswordMode {
+    /// Whether the keychain holds a secret for the connection.
+    pub fn in_keychain(self) -> bool {
+        matches!(self, PasswordMode::Keychain | PasswordMode::AwsIam)
+    }
+
     #[expect(clippy::trivially_copy_pass_by_ref, reason = "serde's skip_serializing_if passes a reference")]
     fn is_keychain(&self) -> bool {
         *self == PasswordMode::Keychain
@@ -277,7 +285,7 @@ pub fn set_session_password(name: &str, password: Option<SecretString>) {
 /// The database password to connect with, from wherever the connection keeps it.
 pub async fn password_for(c: &Saved) -> Result<Option<SecretString>> {
     match c.password_mode {
-        PasswordMode::Keychain => stored(Secret::Database, &c.name),
+        PasswordMode::Keychain | PasswordMode::AwsIam => stored(Secret::Database, &c.name),
         PasswordMode::NoPassword => Ok(None),
         PasswordMode::Ask => {
             let session = SESSION.lock().unwrap_or_else(PoisonError::into_inner);
@@ -291,6 +299,18 @@ pub async fn password_for(c: &Saved) -> Result<Option<SecretString>> {
 /// command gives it. A command's token may be too old by now, so it runs again.
 pub async fn password_again(c: &Saved, kept: Option<SecretString>) -> Result<Option<SecretString>> {
     if c.password_mode == PasswordMode::Command { password_for(c).await } else { Ok(kept) }
+}
+
+/// Opens another database connection as `c` does, at `url` through the tunnel at `port`.
+pub async fn open_again(
+    c: &Saved,
+    url: &str,
+    kept: Option<SecretString>,
+    port: Option<u16>,
+) -> Result<crate::sql::db::Conn> {
+    let password = password_again(c, kept).await?;
+    let (c, password) = crate::connect::aws::signed_in(c, url, password).await?;
+    crate::sql::db::Conn::open(c.kind, &c.url, password.as_ref(), &c.tls, &c.options, port).await
 }
 
 /// The stored secret, or None when there isn't one.
@@ -307,6 +327,13 @@ pub fn forget_secrets(name: &str) -> Result<()> {
     set_session_password(name, None);
     forget(Secret::Database, name)?;
     forget(Secret::Ssh, name)
+}
+
+/// Whether the secret stored for a connection saved as `before` still fits `now`. A secret access key must never go to
+/// a database as its password, nor a password to AWS as a key.
+pub fn same_secret(before: Option<&Saved>, now: &Saved) -> bool {
+    let aws = |c: &Saved| c.password_mode == PasswordMode::AwsIam;
+    before.is_none_or(|before| aws(before) == aws(now))
 }
 
 /// `None` keeps the stored secret; an empty one removes it.
@@ -333,6 +360,7 @@ pub fn save(
     let all = &mut file.connections;
     let old_name = previous.unwrap_or(&c.name);
     c.needs_credentials = all.iter().any(|x| x.name == old_name && x.needs_credentials);
+    let secret_fits = same_secret(all.iter().find(|x| x.name == old_name), &c);
     let had_ssh = all.iter().any(|x| x.name == old_name && x.ssh.is_some());
     if let Some(old) = previous.filter(|old| *old != c.name) {
         for which in [Secret::Database, Secret::Ssh] {
@@ -343,7 +371,7 @@ pub fn save(
         }
         all.retain(|x| x.name != old);
     }
-    if c.password_mode == PasswordMode::Keychain {
+    if c.password_mode.in_keychain() && (secret_fits || password.is_some()) {
         update(Secret::Database, &c.name, password)?;
     } else {
         forget(Secret::Database, &c.name)?;
@@ -439,7 +467,7 @@ pub fn add_imported(
             file.groups.push(Group { name: c.group.clone(), icon: GroupIcon::default() });
         }
         if let Some(s) = secrets.get(&imported_as) {
-            keep.push((c.name.clone(), c.password_mode == PasswordMode::Keychain, s));
+            keep.push((c.name.clone(), c.password_mode.in_keychain(), s));
         }
         file.connections.push(c);
     }
@@ -661,6 +689,15 @@ mod tests {
         assert!(password_for(&c).is_err());
         let none = Saved { password_mode: PasswordMode::NoPassword, ..c };
         assert!(password_for(&none).unwrap().is_none());
+    }
+
+    #[test]
+    fn same_secret_tells_a_secret_access_key_from_a_password() {
+        use super::{PasswordMode, same_secret};
+        let password = conn("x", "postgres://u@h/db");
+        let key = Saved { password_mode: PasswordMode::AwsIam, ..password.clone() };
+        assert!(same_secret(None, &key) && same_secret(Some(&key), &key) && same_secret(Some(&password), &password));
+        assert!(!same_secret(Some(&key), &password) && !same_secret(Some(&password), &key));
     }
 
     #[test]

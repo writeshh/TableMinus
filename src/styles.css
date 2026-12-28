@@ -207,6 +207,7 @@ dialog footer { display: flex; gap: 8px; align-items: center; margin-top: 16px; 
 .dbs .current { margin-left: auto; font-size: var(--text-xs); color: var(--muted); }
 #dbpicker .status { margin-top: 6px; }
 fieldset { border: 1px solid var(--line); border-radius: var(--radius-2xl); padding: 12px; margin: 0 0 12px; display: grid; gap: 8px; background: var(--raised); }
+.rows { display: contents; }
 /* Form rows; :where keeps it weak and out of the editor's panels (find and replace has labels of its own). */
 label:where(:not(.cm-panel label)) { display: grid; grid-template-columns: 96px 1fr; align-items: center; gap: 10px; color: var(--muted); }
 label > input, label > select { color: var(--fg); }

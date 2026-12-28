@@ -138,9 +138,7 @@ impl Target {
 
     /// The startup script already ran when the live connection opened; the startup SQL runs again here.
     async fn open(&self) -> Result<db::Conn> {
-        let s = &self.saved;
-        let password = store::password_again(s, self.password.clone()).await?;
-        let mut conn = db::Conn::open(s.kind, &self.url, password.as_ref(), &s.tls, &s.options, self.port).await?;
+        let mut conn = store::open_again(&self.saved, &self.url, self.password.clone(), self.port).await?;
         if let Some(database) = &self.database {
             conn.use_database(database).await?;
         }

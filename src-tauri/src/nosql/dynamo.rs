@@ -59,7 +59,7 @@ impl Session {
     /// Calls `action` (`ListTables`, `ExecuteStatement`…) with `body`, and returns its answer.
     async fn call(&self, action: &str, body: &Value) -> Result<Value> {
         let body = body.to_string().into_bytes();
-        let headers = sigv4::json_headers(
+        let headers = sigv4::post_headers(
             &self.endpoint.host_header(),
             &format!("DynamoDB_20120810.{action}"),
             "application/x-amz-json-1.0",

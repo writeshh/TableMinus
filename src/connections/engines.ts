@@ -7,19 +7,19 @@ import { el } from "../dom.ts"; // with the extension, for engines.test.ts under
 export type Ssh = { host: string; port: number | null; user: string; key: string };
 export type Tls = { mode: string; ca: string; cert: string; key: string };
 export type Options = {
-  startup_sql: string; startup_script: string; password_command: string;
+  startup_sql: string; startup_script: string; password_command: string; aws_profile: string; aws_key_id: string;
   direct_tls: boolean; no_channel_binding: boolean; system_schemas: boolean;
   socket: string; sni: string; cleartext_auth: boolean; file_access: boolean;
 };
 export const OPTIONS_DEFAULT: Options = {
-  startup_sql: "", startup_script: "", password_command: "", direct_tls: false, no_channel_binding: false, system_schemas: false,
+  startup_sql: "", startup_script: "", password_command: "", aws_profile: "", aws_key_id: "", direct_tls: false, no_channel_binding: false, system_schemas: false,
   socket: "", sni: "", cleartext_auth: false, file_access: false,
 };
 /** The Postgres-compatible servers with a picker entry of their own. */
 export type Flavor = "cockroach" | "redshift" | "greenplum";
 export type Saved = {
   name: string; kind: string; url: string; tag: string; safety: Safety; ssh?: Ssh; tls?: Tls; options?: Options;
-  password_mode?: "keychain" | "ask" | "command" | "no_password"; color?: string | null; group?: string;
+  password_mode?: "keychain" | "ask" | "command" | "aws_iam" | "no_password"; color?: string | null; group?: string;
   /** A Postgres-compatible server it is shown as; it connects as `kind`. */
   flavor?: Flavor;
   /** Found by discovery on a server that refused the default sign-in; cleared by the backend on the first connect. */
@@ -119,6 +119,8 @@ export const dumps = (c: Saved) =>
 export const syncs = (c: Saved) => dumps(c) && ["postgres", "mysql", "mariadb"].includes(c.kind);
 export const managesUsers = (c: Saved) =>
   !isFile(c.kind) && c.flavor !== "cockroach" && c.flavor !== "redshift" && !["mssql", "clickhouse", "oracle", "bigquery", "snowflake", "athena", "libsql", "d1", "mongodb", "dynamodb", "elasticsearch", "cassandra"].includes(c.kind);
+/** Picker entries whose servers AWS runs with IAM sign-in (RDS, Aurora, Redshift). */
+export const signsInWithIam = (id: string) => ["postgres", "redshift", "mysql", "mariadb"].includes(id);
 /** Engines with sessions to list and stop. */
 export const hasProcesses = (c: Saved) => !isFile(c.kind) && !["snowflake", "athena", "libsql", "d1", "dynamodb", "elasticsearch", "cassandra"].includes(c.kind);
 

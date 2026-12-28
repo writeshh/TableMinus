@@ -67,6 +67,10 @@ pub struct Options {
     /// Shell command that prints the password, for `PasswordMode::Command`, e.g. to get a short-lived cloud token. It
     /// runs for each new sign-in, before the startup script.
     pub password_command: String,
+    /// The AWS profile whose keys sign in, for `PasswordMode::AwsIam`; empty for `default`.
+    pub aws_profile: String,
+    /// The access key to sign in with instead of a profile; its secret key is kept as the password.
+    pub aws_key_id: String,
     /// Postgres 17+: start TLS straight away instead of asking the server first (`sslnegotiation=direct`).
     pub direct_tls: bool,
     /// Postgres: never use SCRAM channel binding, for poolers and proxies that break it.

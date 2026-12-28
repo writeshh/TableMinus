@@ -73,10 +73,15 @@
               <option value="keychain">Store in keychain</option>
               <option value="ask">Ask every time</option>
               <option value="command">From a command</option>
+              <option value="aws_iam">AWS IAM</option>
               <option value="no_password">No password</option>
             </select>
           </div>
           <label id="pw-command" hidden>Command <textarea name="opt_password_command" rows="2" spellcheck="false" placeholder="Shell command that prints the password, e.g. aws rds generate-db-auth-token …"></textarea></label>
+          <div id="pw-aws" class="rows" hidden>
+            <label>AWS profile <input name="opt_aws_profile" spellcheck="false" placeholder="default" /></label>
+            <label>Access key ID <input name="opt_aws_key_id" spellcheck="false" placeholder="Only without a profile" /></label>
+          </div>
           <label data-f="database"><span>Database</span> <input name="database" placeholder="database name" /></label>
           <label data-engines="snowflake">Warehouse <input name="warehouse" spellcheck="false" placeholder="Optional, the user's own when empty" /></label>
           <label data-engines="snowflake">Role <input name="role" spellcheck="false" placeholder="Optional, the user's own when empty" /></label>

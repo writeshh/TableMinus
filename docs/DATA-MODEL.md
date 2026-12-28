@@ -37,8 +37,8 @@ All of these are written to a temporary file and renamed into place, and a file 
 | `safety` | `safety::Safety`: `silent`, `alert1`, `alert2` (default), `safe1`, `safe2`. Old files with `confirm_writes: bool` still load (true is Alert 2) |
 | `ssh` | `{ host, port, user, key }`; blank `key` means `~/.ssh/config`, the agent, then default keys |
 | `tls` | `{ mode, ca, cert, key }`; modes Disable / Prefer / Require / Verify CA / Verify full, with libpq meanings |
-| `options` | `db::Options`: startup SQL, startup script, password command, Postgres direct TLS, no channel binding, system schemas, a Unix socket, MySQL SNI and cleartext auth |
-| `password_mode` | `keychain` (default), `ask` (held in memory until the workspace closes), `command` (printed by `options.password_command`, which runs for each new sign-in, before the startup script), `no_password` |
+| `options` | `db::Options`: startup SQL, startup script, password command, AWS profile and access key ID, Postgres direct TLS, no channel binding, system schemas, a Unix socket, MySQL SNI and cleartext auth |
+| `password_mode` | `keychain` (default), `ask` (held in memory until the workspace closes), `command` (printed by `options.password_command`, which runs for each new sign-in, before the startup script), `aws_iam` (made from AWS keys for each new sign-in; the keychain holds the secret access key when `options.aws_key_id` is set), `no_password` |
 | `color` | Status colour, one of five swatches |
 | `group` | Launcher group name; empty when ungrouped |
 | `flavor` | A Postgres-compatible server it's labelled as (`cockroach`, `redshift`, `greenplum`); it still connects as `kind` |

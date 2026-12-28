@@ -10,7 +10,7 @@ All connections can go through an SSH tunnel (`connect/ssh.rs`, russh). The host
 | --- | --- | --- | --- | --- |
 | PostgreSQL | tokio-postgres | Wire protocol, password or SCRAM, Unix socket, direct TLS | Yes (read-only transaction) | DBngin on 5432; compose Postgres 16 behind sshd |
 | CockroachDB | Postgres driver, `flavor: cockroach` | As Postgres | Yes | compose, 26257 |
-| Amazon Redshift | Postgres driver, `flavor: redshift`, `Dialect::Red` | As Postgres, user and password only (no IAM) | Yes (read-only transaction) | none; a stand-in database on a local Postgres |
+| Amazon Redshift | Postgres driver, `flavor: redshift`, `Dialect::Red` | As Postgres; user and password, or AWS IAM | Yes (read-only transaction) | none; a stand-in database on a local Postgres |
 | Greenplum 7 | Postgres driver, `flavor: greenplum` | As Postgres | Yes | none; a stand-in database on a local Postgres |
 | MySQL, MariaDB | mysql_async | Wire protocol; socket; SNI; cleartext plugin opt-in | Yes | DBngin on 3306; compose MySQL 8.0 behind sshd |
 | SQLite, SQLCipher | rusqlite | A file; passphrase or raw key in the keychain | Yes (`query_only`) | none needed |
@@ -39,6 +39,7 @@ Notable failure modes:
 - **BigQuery** compares a column only with a value of its own type, and the app binds every value as text, so the SQL casts each to its column's type. A transaction exists only inside a script, so it's queued and sent at commit, as D1's is. Sign-in to Google is unit-tested only (the emulator needs no key).
 - **Snowflake**'s API gives each request its own session. The driver keeps the current database, schema, warehouse and role, and sends them with every statement. Statements that need a shared session (`USE`, `SET`, temporary tables) go out with the rest of their run as one request, and so does a transaction at commit. Keys aren't enforced, so a grid save first counts the rows each key matches. The API takes no password, MFA, SSO or Okta sign-in. No real account was tried.
 - **Amazon Athena** keeps no session: the driver sends the current database, workgroup and S3 result location with every statement. Results go to S3, so the workgroup or the connection needs a result location. For a profile without keys of its own, the app runs `aws configure export-credentials`, which needs AWS CLI 2.13 or later, and keeps the keys until shortly before they end. No real account was tried.
+- **AWS IAM sign-in** (`connect/aws.rs`) works for RDS and Aurora (PostgreSQL, MySQL, MariaDB) and Redshift. The app makes the RDS token itself: a signed address, for which it sends no request. For Redshift it calls `GetClusterCredentials`, or `GetCredentials` for a serverless workgroup, where the user is always the caller's IAM identity. The service and region come from the host name, so the host must be the AWS endpoint; to go another way, use an SSH tunnel. The token lasts 15 minutes, so a tool that signs in again later in a long sync can fail. The signing matches the value in the AWS SDK's own test. No real account was tried.
 - **D1** refuses `BEGIN`, so the driver queues a transaction's statements and sends them as one batch at commit.
 - **Cassandra in Docker or through a tunnel:** every node address is replaced by the one dialled (address translation), or the driver would try the containers' internal addresses.
 

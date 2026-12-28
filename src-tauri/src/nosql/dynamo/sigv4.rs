@@ -1,4 +1,4 @@
-//! AWS Signature Version 4, for the JSON APIs of `DynamoDB` and Athena: a canonical request, a string to sign and an HMAC-SHA256 chain
+//! AWS Signature Version 4, for the APIs of `DynamoDB`, Athena and Redshift and the sign-in tokens of RDS: a canonical request, a string to sign and an HMAC-SHA256 chain
 //! from the secret key. Small enough to keep here rather than pull in the AWS SDK.
 
 use crate::error::{Error, Result};
@@ -64,8 +64,20 @@ pub fn authorization(
     secret: &str,
     region: &str,
     service: &str,
-    (amz_date, date): (&str, &str),
+    at: (&str, &str),
 ) -> String {
+    let (scope, signed, signature) = signature(r, secret, region, service, at);
+    format!("AWS4-HMAC-SHA256 Credential={access_key}/{scope}, SignedHeaders={signed}, Signature={signature}")
+}
+
+/// The scope `r` is signed in, the names of its signed headers, and its signature.
+fn signature(
+    r: &Request,
+    secret: &str,
+    region: &str,
+    service: &str,
+    (amz_date, date): (&str, &str),
+) -> (String, String, String) {
     let mut headers: Vec<&(&str, &str)> = r.headers.iter().collect();
     headers.sort_by_key(|(name, _)| *name);
     let canonical_headers = headers.iter().fold(String::new(), |mut s, (n, v)| {
@@ -86,8 +98,39 @@ pub fn authorization(
     let key = [region, service, "aws4_request"]
         .iter()
         .fold(hmac(format!("AWS4{secret}").as_bytes(), date.as_bytes()), |k, part| hmac(&k, part.as_bytes()));
-    let signature = hex(&hmac(&key, to_sign.as_bytes()));
-    format!("AWS4-HMAC-SHA256 Credential={access_key}/{scope}, SignedHeaders={signed}, Signature={signature}")
+    (scope, signed, hex(&hmac(&key, to_sign.as_bytes())))
+}
+
+/// `text` as a query's part: everything but letters, digits and `-._~` as `%XX`.
+pub fn encode(text: &str) -> String {
+    text.bytes().fold(String::new(), |s, b| {
+        if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
+            s + &char::from(b).to_string()
+        } else {
+            s + &format!("%{b:02X}")
+        }
+    })
+}
+
+/// The token that signs `user` in to the RDS server at `host` (`name:port`) for the 15 minutes after `at`: the address
+/// of a request to connect, signed in its query, without its scheme.
+pub fn rds_token(host: &str, user: &str, region: &str, keys: &Keys, at: SystemTime) -> String {
+    let (amz_date, date) = amz_date(at);
+    let credential = format!("{}/{date}/{region}/rds-db/aws4_request", keys.id);
+    // In the order of their names, as the signature wants them.
+    let mut query = format!(
+        "Action=connect&DBUser={}&X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential={}&X-Amz-Date={amz_date}&X-Amz-Expires=900",
+        encode(user),
+        encode(&credential)
+    );
+    if let Some(token) = &keys.token {
+        query += "&X-Amz-Security-Token=";
+        query += &encode(token.expose_secret());
+    }
+    query += "&X-Amz-SignedHeaders=host";
+    let r = Request { method: "GET", path: "/", query: &query, headers: &[("host", host)], body: b"" };
+    let (_, _, signature) = signature(&r, keys.secret.expose_secret(), region, "rds-db", (&amz_date, &date));
+    format!("{host}/?{query}&X-Amz-Signature={signature}")
 }
 
 /// An access key, with the session token temporary ones come with.
@@ -97,8 +140,9 @@ pub struct Keys {
     pub token: Option<SecretString>,
 }
 
-/// The headers of a signed POST of `body` to `/` on `host`, which asks a JSON API of AWS for `target`.
-pub fn json_headers(
+/// The headers of a signed POST of `body` to `/` on `host`, which asks a JSON API of AWS for `target`. The older APIs
+/// (Redshift's) name the action in the body, so `target` is empty.
+pub fn post_headers(
     host: &str,
     target: &str,
     content_type: &str,
@@ -108,8 +152,10 @@ pub fn json_headers(
     body: &[u8],
 ) -> Result<Vec<(HeaderName, HeaderValue)>> {
     let (amz_date, date) = amz_date(SystemTime::now());
-    let mut headers =
-        vec![("content-type", content_type), ("host", host), ("x-amz-date", &amz_date), ("x-amz-target", target)];
+    let mut headers = vec![("content-type", content_type), ("host", host), ("x-amz-date", amz_date.as_str())];
+    if !target.is_empty() {
+        headers.push(("x-amz-target", target));
+    }
     if let Some(token) = &keys.token {
         headers.push(("x-amz-security-token", token.expose_secret()));
     }
@@ -143,7 +189,7 @@ pub fn answer(status: u16, bytes: &[u8]) -> std::result::Result<Value, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Request, amz_date, authorization, hex, hmac};
+    use super::{Keys, Request, amz_date, authorization, encode, hex, hmac, rds_token};
     use std::time::{Duration, UNIX_EPOCH};
 
     #[test]
@@ -159,6 +205,28 @@ mod tests {
         let at = UNIX_EPOCH + Duration::from_mins(24_015_636); // 2015-08-30 12:36:00 UTC
         assert_eq!(amz_date(at), ("20150830T123600Z".into(), "20150830".into()));
         assert_eq!(amz_date(UNIX_EPOCH + Duration::from_hours(264_384)).1, "20000229");
+    }
+
+    /// The values of botocore's own test, whose signature covers the same query in the order of its names.
+    #[test]
+    fn rds_token_should_match_the_aws_sdk() {
+        let keys = Keys { id: "akid".into(), secret: "skid".to_string().into(), token: None };
+        let at = UNIX_EPOCH + Duration::from_secs(1_478_540_373); // 2016-11-07 17:39:33 UTC
+        let host = "prod-instance.us-east-1.rds.amazonaws.com:3306";
+        assert_eq!(
+            rds_token(host, "someusername", "us-east-1", &keys, at),
+            "prod-instance.us-east-1.rds.amazonaws.com:3306/?Action=connect&DBUser=someusername\
+             &X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=akid%2F20161107%2Fus-east-1%2Frds-db%2Faws4_request\
+             &X-Amz-Date=20161107T173933Z&X-Amz-Expires=900&X-Amz-SignedHeaders=host\
+             &X-Amz-Signature=d1138cdbc0ca63eec012ec0fc6c2267e03642168f5884a7795320d4c18374c61"
+        );
+        let keys = Keys { token: Some("a+b/=".to_string().into()), ..keys };
+        let token = rds_token(host, "o k", "us-east-1", &keys, at);
+        assert!(
+            token.contains("&DBUser=o%20k&") && token.contains("=900&X-Amz-Security-Token=a%2Bb%2F%3D&"),
+            "{token}"
+        );
+        assert_eq!(encode("é~"), "%C3%A9~");
     }
 
     /// The example in AWS's "Create a signed AWS API request" (IAM `ListUsers`).

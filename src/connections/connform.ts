@@ -8,7 +8,7 @@ import * as launcher from "./connections";
 import { COLORS, tagLabel } from "./connections";
 import { homeNote, refresh, saved } from "./home";
 import {
-  addressOf, avatar, engine, ENGINES, FORM_SHAPES, isFile, networkUrl, OPTIONS_DEFAULT, sshTunnel, TLS_DEFAULT, TLS_MODES, tlsSettings,
+  addressOf, avatar, engine, ENGINES, FORM_SHAPES, isFile, networkUrl, OPTIONS_DEFAULT, signsInWithIam, sshTunnel, TLS_DEFAULT, TLS_MODES, tlsSettings,
   type Options, type Saved, type Ssh, type Tls,
 } from "./engines";
 import { settings } from "../shell/settings";
@@ -123,10 +123,10 @@ export function openEditor(id: string, existing?: Saved, fresh = false, password
     }
   }
   showTlsFiles();
-  // Open the section when something in it is set, so saved options are never out of sight. The password command is
-  // not in it.
+  // Open the section when something in it is set, so saved options are never out of sight. What makes the
+  // password is not in it.
   form.querySelector<HTMLDetailsElement>("details.more")!.open =
-    (Object.keys(OPTIONS_DEFAULT) as (keyof Options)[]).some((k) => k !== "password_command" && options[k] !== OPTIONS_DEFAULT[k]);
+    (Object.keys(OPTIONS_DEFAULT) as (keyof Options)[]).some((k) => !(k in PASSWORD_OPTIONS) && options[k] !== OPTIONS_DEFAULT[k]);
 
   const d = e.defaults;
   if (d) {
@@ -140,6 +140,7 @@ export function openEditor(id: string, existing?: Saved, fresh = false, password
   field("passphrase").placeholder = editing ? "Unchanged (in keychain), if any" : "Only for SQLCipher-encrypted files";
   field("tag").replaceChildren(el("option", { value: "", textContent: "None" }), ...launcher.tags.map((t) => el("option", { value: t.name, textContent: tagLabel(t.name) })));
   field("group").replaceChildren(el("option", { value: "", textContent: "None" }), ...launcher.groups.map((g) => el("option", { value: g.name, textContent: g.name })));
+  field("password_mode").querySelector<HTMLOptionElement>("[value=aws_iam]")!.hidden = !signsInWithIam(e.id);
   field("password_mode").value = existing?.password_mode ?? "keychain";
   field("color").value = existing?.color ?? "";
   if (existing?.tag && !launcher.tags.some((t) => t.name === existing.tag)) field("tag").append(el("option", { value: existing.tag, textContent: existing.tag }));
@@ -174,6 +175,9 @@ export function openEditor(id: string, existing?: Saved, fresh = false, password
   field("name").focus();
 }
 
+/** The options that belong to one way of getting the password. */
+const PASSWORD_OPTIONS: Partial<Record<keyof Options, string>> = { password_command: "command", aws_profile: "aws_iam", aws_key_id: "aws_iam" };
+
 const val = (k: string) => field(k).value.trim() || field(k).placeholder;
 
 /** The password field says where a typed password goes; a command has its own field instead. */
@@ -181,9 +185,13 @@ function showPasswordMode() {
   const mode = field("password_mode").value;
   const fresh = FORM_SHAPES[editingKind]?.placeholder?.password ?? "None"; // what to type, before anything is stored
   $("pw-command").hidden = mode !== "command";
-  field("password").disabled = mode === "command";
-  if (mode === "command") field("password").value = "";
-  field("password").placeholder = mode === "command" ? "Printed by the command" : mode === "ask" ? "Asked when connecting (used here for Test)" : mode === "no_password" ? "None" : editing ? "Unchanged (in keychain)" : fresh;
+  $("pw-aws").hidden = mode !== "aws_iam";
+  // A secret access key and a database password never stand in for each other (`store::same_secret`).
+  const kept = editing && (editing.password_mode === "aws_iam") === (mode === "aws_iam");
+  const profile = mode === "aws_iam" && !field("opt_aws_key_id").value.trim();
+  field("password").disabled = mode === "command" || profile;
+  if (field("password").disabled) field("password").value = "";
+  field("password").placeholder = profile ? "Made with the profile's keys" : mode === "aws_iam" ? (kept ? "Unchanged (in keychain)" : "Secret access key") : mode === "command" ? "Printed by the command" : mode === "ask" ? "Asked when connecting (used here for Test)" : mode === "no_password" ? "None" : kept ? "Unchanged (in keychain)" : fresh;
 }
 
 /** The keychain-stored secret's input: the login password, or for SQLite the SQLCipher passphrase. */
@@ -198,7 +206,7 @@ function formOptions(): Options | undefined {
   const o: Options = { ...OPTIONS_DEFAULT };
   for (const k of Object.keys(OPTIONS_DEFAULT) as (keyof Options)[]) {
     const input = field(`opt_${k}`);
-    if (k === "password_command" && field("password_mode").value !== "command") continue;
+    if (PASSWORD_OPTIONS[k] && PASSWORD_OPTIONS[k] !== field("password_mode").value) continue;
     if (input.closest<HTMLElement>("[data-engines]")?.hidden) continue;
     (o as Record<string, string | boolean>)[k] = typeof OPTIONS_DEFAULT[k] === "boolean" ? input.checked : input.value.trim();
   }
@@ -242,6 +250,8 @@ function formToSaved(): Saved {
   const mode = isFile(editingKind) || editingKind === "d1" ? "keychain" : (field("password_mode").value as Saved["password_mode"]);
   if (mode !== "keychain") conn.password_mode = mode;
   if (mode === "command" && !field("opt_password_command").value.trim()) throw "Enter the command that prints the password.";
+  if (mode === "aws_iam" && field("opt_aws_key_id").value.trim() && field("opt_aws_profile").value.trim()) throw "Enter an AWS profile or an access key ID, not both.";
+  if (mode === "aws_iam" && field("ssl").value === "disable") throw "AWS IAM sign-in needs SSL; choose another SSL mode than Disable.";
   if (field("color").value) conn.color = field("color").value;
   if (field("group").value) conn.group = field("group").value;
   if (editingFlavor) conn.flavor = editingFlavor;
@@ -259,7 +269,8 @@ async function saveForm() {
   const conn = formToSaved();
   await guarded(editing?.name ?? conn.name, (a) => withVault(() => invoke("save_connection", {
     conn,
-    password: conn.password_mode ? null : secretField().value || null,
+    // A profile needs no secret, so one kept from before goes.
+    password: conn.password_mode === "aws_iam" ? (conn.options?.aws_key_id ? field("password").value || null : "") : conn.password_mode ? null : secretField().value || null,
     sshPassword: field("ssh_password").value || null,
     previous: editing?.name ?? null,
     unlock: a.unlock,
@@ -282,6 +293,7 @@ export function initConnForm() {
     return input;
   }));
   field("password_mode").addEventListener("change", showPasswordMode);
+  field("opt_aws_key_id").addEventListener("input", showPasswordMode);
 
   field("ssl").replaceChildren(...TLS_MODES.map(([v, label]) => el("option", { value: v, textContent: label })));
   field("ssl").addEventListener("change", showTlsFiles);

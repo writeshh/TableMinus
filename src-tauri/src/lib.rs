@@ -135,7 +135,8 @@ async fn open_db(
         None => None,
     };
     let port = tunnel.as_ref().map(|t| t.port);
-    let conn = db::Conn::open(saved.kind, url, password, &saved.tls, &saved.options, port).await?;
+    let (s, password) = crate::connect::aws::signed_in(saved, url, password.cloned()).await?;
+    let conn = db::Conn::open(s.kind, &s.url, password.as_ref(), &s.tls, &s.options, port).await?;
     Ok((conn, tunnel))
 }
 
@@ -314,6 +315,7 @@ async fn delete_connection(app: AppHandle, open: State<'_, Open>, name: String) 
 /// stored for `saved_name` (editing an existing connection); nothing is written.
 #[tauri::command]
 async fn test_connection(
+    app: AppHandle,
     open: State<'_, Open>,
     conn: store::Saved,
     password: SecretString,
@@ -330,7 +332,13 @@ async fn test_connection(
     let password = if conn.password_mode == store::PasswordMode::Command {
         store::password_for(&conn).await?
     } else {
-        fallback(password, store::Secret::Database)?
+        let all = store::load(&dir(&app)?)?;
+        let before = all.iter().find(|c| Some(&c.name) == saved_name.as_ref());
+        if store::same_secret(before, &conn) {
+            fallback(password, store::Secret::Database)?
+        } else {
+            Some(password).filter(|p| !p.expose_secret().is_empty())
+        }
     };
     let ssh_secret = if conn.ssh.is_some() { fallback(ssh_password, store::Secret::Ssh)? } else { None };
     if conn.kind == Engine::Redis {
@@ -473,10 +481,10 @@ async fn switch_database(live: &mut Live, database: &str) -> Result<()> {
         let mut u = url::Url::parse(&live.url)?;
         u.set_path(&format!("/{database}")); // set_path percent-encodes
         let url = u.to_string();
-        let password = store::password_again(&live.saved, live.password.clone()).await?;
+        let password = live.password.clone();
         // Borrow only the settings across the await: `Live` holds a SQLite handle, which isn't Sync.
         let (s, port) = (&live.saved, live.tunnel.as_ref().map(|t| t.port));
-        let conn = db::Conn::open(s.kind, &url, password.as_ref(), &s.tls, &s.options, port).await?; // swap only once it works
+        let conn = store::open_again(s, &url, password, port).await?; // swap only once it works
         (live.url, live.conn) = (url, conn);
         Ok(())
     } else {
@@ -541,8 +549,8 @@ async fn stop_query(
         db::Stopper::My(id) => {
             // A side connection with the same settings, minus startup SQL, which isn't wanted here.
             let options = db::Options { startup_sql: String::new(), ..saved.options.clone() };
-            let password = store::password_again(saved, password.cloned()).await?;
-            let mut side = db::Conn::open(saved.kind, url, password.as_ref(), &saved.tls, &options, port).await?;
+            let saved = store::Saved { options, ..saved.clone() };
+            let mut side = store::open_again(&saved, url, password.cloned(), port).await?;
             side.query(&format!("kill query {id}")).await.map(|_| ())
         }
         db::Stopper::Lite(handle) => {

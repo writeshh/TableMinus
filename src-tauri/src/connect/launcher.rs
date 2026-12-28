@@ -222,7 +222,7 @@ fn export(
         (true, Some(_)) => connections
             .iter()
             .map(|c| {
-                let keychain = c.password_mode == PasswordMode::Keychain;
+                let keychain = c.password_mode.in_keychain();
                 Ok(Secrets {
                     name: c.name.clone(),
                     password: if keychain { store::stored(Secret::Database, &c.name)? } else { None },

@@ -3,7 +3,7 @@
 
 use super::{
     BackupRequest, Contents, Feed, Format, Progress, Report, Stop, Tools, backup_with_tool, check_psql_script,
-    dump_command, open_dump, parse_version, restore_command, run_tool, start, tools_for, version_key,
+    dump_command, open_dump, parse_version, restore_command, run_tool, sign_in_tools, start, tools_for, version_key,
 };
 use crate::Live;
 use crate::error::{Error, Result};
@@ -291,6 +291,7 @@ async fn prepare(from: &mut Live, to: &mut Live, r: &SyncRequest) -> Result<Sync
 
     let from_tools = tools_for(from, r.source.tools.as_deref()).await?;
     let to_tools = tools_for(to, r.target.tools.as_deref()).await?;
+    tokio::try_join!(sign_in_tools(from), sign_in_tools(to))?;
     let backup = match &r.backup {
         Some(path) if !r.create => Some((backup_of(to, &to_tools, r, path)?, path.clone())),
         _ => None,

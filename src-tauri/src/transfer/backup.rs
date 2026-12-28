@@ -265,7 +265,8 @@ fn my_args(saved: &Saved, tunnel_port: Option<u16>, mariadb_tool: bool) -> Resul
             a.push(format!("{flag}={}", expand_home(path)?.display()));
         }
     }
-    if saved.options.cleartext_auth {
+    // MariaDB's tools always allow it, and its mysqldump has no such option.
+    if saved.options.cleartext_auth && !mariadb_tool {
         a.push("--enable-cleartext-plugin".into());
     }
     Ok(a)
@@ -1121,6 +1122,13 @@ pub async fn backup_setup(app: AppHandle, name: String) -> Result<Setup> {
     })
 }
 
+/// Gives `live` what a tool signs in with: with AWS IAM, a password made now.
+async fn sign_in_tools(live: &mut crate::Live) -> Result<()> {
+    let url = live.saved.url.clone();
+    (live.saved, live.password) = crate::connect::aws::signed_in(&live.saved, &url, live.password.take()).await?;
+    Ok(())
+}
+
 /// The tools a job uses: the folder the user chose, else the installed version that matches the server.
 async fn tools_for(live: &mut crate::Live, chosen: Option<&Path>) -> Result<Tools> {
     if let Some(path) = chosen {
@@ -1166,6 +1174,7 @@ pub async fn start_backup(app: AppHandle, name: String, request: BackupRequest) 
     }
     let tools = tools_for(&mut live, request.tools.as_deref()).await?;
     let port = live.tunnel.as_ref().map(|t| t.port);
+    sign_in_tools(&mut live).await?;
     let cmd = dump_command(&live.saved, live.password.as_ref(), port, &tools, &request)?;
     let tunnel = live.tunnel.take(); // the tool connects through it; the connection itself isn't needed
     Ok(start(&app, move |stop, report| {
@@ -1227,6 +1236,7 @@ pub(super) async fn restore(app: &AppHandle, name: String, request: RestoreReque
     }
     let tools = tools_for(&mut live, request.tools.as_deref()).await?;
     let port = live.tunnel.as_ref().map(|t| t.port);
+    sign_in_tools(&mut live).await?;
     // Built before the database is created, so bad flags don't leave an empty database behind.
     let cmd = restore_command(
         &live.saved,

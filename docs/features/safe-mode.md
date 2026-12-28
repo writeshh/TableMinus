@@ -58,4 +58,5 @@ Run All at a Safe level asks once. `batch_grant` prompts for Touch ID and return
 - Postgres still lets a function write to temporary tables inside a read-only transaction.
 - A Safe-level connection whose password mode is "Ask every time" has no saved password to check against.
 - With a password command, a Safe level checks what the command printed when the connection signed in. For a token nobody can type, use Touch ID.
+- With AWS IAM sign-in and an access key, a Safe level checks the secret access key. A profile gives no password to check, so use Touch ID.
 - Don't move any of these checks into the UI only. The backend check is the guarantee, the UI is the prompt.

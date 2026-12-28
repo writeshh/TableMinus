@@ -12,6 +12,9 @@ version in `src-tauri/tauri.conf.json`.
 - New: a connection can get its password from a shell command, for short-lived tokens such as those of
   `aws rds generate-db-auth-token`. Choose "From a command" beside the password. The command runs again for each new
   sign-in: a connect, a reconnect, a backup, an import or an export. Its output is never saved.
+- New: AWS IAM sign-in for PostgreSQL, MySQL and MariaDB on RDS and Aurora, and for Amazon Redshift. Choose "AWS IAM"
+  beside the password, then enter an AWS profile or an access key. The app makes a new 15-minute password for each
+  sign-in. The host must be the server's AWS endpoint, and SSL is always on.
 - New: scheduled tasks. Click Schedule… in Backup, Restore or Sync Database to run it every hour, day, week or month.
   A task can keep only its newest files, run a shell script before and after, and catch up on a missed run. Tools ›
   Scheduled Tasks… lists them, with Run now, pause, edit and delete. Tasks run while the app is open and unlocked; it
